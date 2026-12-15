@@ -1,0 +1,27 @@
+{
+  "source_pdf": {"role": "source_pdf"},
+  "base_deck": {"role": "starting_deck"},
+  "official": {
+    "audience": "SYNTHETIC_PLACEHOLDER_ONLY__COPY_THE_REAL_OFFICIAL_AUDIENCE",
+    "language": "SYNTHETIC_PLACEHOLDER_ONLY__COPY_THE_REAL_OFFICIAL_LANGUAGE",
+    "time_minutes": 1,
+    "target_slide_count": 1
+  },
+  "reason": "SYNTHETIC PLACEHOLDER ONLY -- replace after reading the actual task and materials.",
+  "font_policy": {
+    "font_family": null,
+    "cjk_font_family": null,
+    "title_pt": 30,
+    "body_pt": 20,
+    "caption_pt": 18
+  },
+  "format_policy": {
+    "uniform_title_geometry": true,
+    "required_font_families": [],
+    "required_contrast_pairs": [],
+    "max_image_aspect_ratio_error": 0.002
+  },
+  "allowed_regions": [],
+  "operations": [],
+  "uncertainty": ["SYNTHETIC PLACEHOLDER ONLY -- not an official case answer; every value needs actual-material review."]
+}

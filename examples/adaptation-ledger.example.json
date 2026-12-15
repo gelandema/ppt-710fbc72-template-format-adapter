@@ -1,0 +1,13 @@
+{
+  "schema_example_only": "SYNTHETIC PLACEHOLDER -- insert the adaptation object into a real Plan; this file is not an executable Plan or an official answer.",
+  "adaptation": {
+    "source_starting_deck": {"role": "starting_deck"},
+    "target_template": {"role": "template"},
+    "page_map": [
+      {"source_slide_index": 1, "target_slide_index": 1, "reason": "SYNTHETIC PLACEHOLDER -- actual migration reason required"}
+    ],
+    "excluded_source_slides": [
+      {"slide_index": 2, "reason": "SYNTHETIC PLACEHOLDER -- actual evidence-based exclusion reason required"}
+    ]
+  }
+}
