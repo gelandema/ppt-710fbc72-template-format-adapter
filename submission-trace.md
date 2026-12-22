@@ -31,4 +31,21 @@
    # status=dry_run, bundle_bytes=2429702,
    # bundle_sha256=6edcc3cfa49499cc98ee52a27ac8a31c79b151bab10abd26fd401c63a9680026
    ```
-8. 正式提交及随后查询 Playground 官方状态见下一节（本轮追加）。
+8. 正式提交与官方状态查询：
+   ```powershell
+   playground submit --challenge-id ppt-710fbc72 \
+     --outputs deliverable --skill deliverable \
+     --trace work/conversation-record-v2.jsonl \
+     --bundle-out work/ppt-710fbc72-v2-submit.zip
+   # status=submitted, attempt_id=176046, worker_job_id=146065,
+   # bundle_bytes=2428226,
+   # bundle_sha256=0b9a9aaff297eebea6b0f0cb7fe04292faeacf01366015d6e086545d3f636767,
+   # skill_file_count=37, skill_bytes=784932,
+   # quota policy contest-rounds-v7-20261220-s06-fd76b7: limit=5, used=2.
+
+   playground status --attempt-id 176046
+   # scoringState.state=evaluating, status=submitted, outcome=null,
+   # scoreIsFinal=false, displayScore=null, provisionalScore=null,
+   # resultsJson=null. API nonfinal numeric score=0 is not a final score.
+   ```
+   截至本记录更新时新尝试仍在 evaluating，未获得最终官方分数；未推算或预填分数。
