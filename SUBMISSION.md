@@ -11,9 +11,9 @@
 ### 输入、流程与输出
 
 1. `prepare_case.py` 一条命令完成真实输入盘点与原文归档、提前写出诚实的 partial `result.json`、解析 `case.json`/`task.md` 的受众/语言/时长/页数等官方约束，并从真实输入生成 `pages.json` 草稿。
-2. 当存在含文字的起始稿时，草稿把旧稿标题、正文和讲稿迁入目标模板的真实版式与占位符（按段落保留要点结构、标题/主张去重、中文边界截短），记录 `from_source_slide` 与合并页及 `content_mode:keep/edit`，并定位旧稿数字/论述对应的 PDF 原文页；否则从真实 PDF 抽取草稿。真实图片按字节原样提取，原生图表连同图表 XML 与嵌入工作簿一并复制。每页草稿带 `needs_source_review:true`：自动草稿只是中间产物。
+2. 当存在含文字的起始稿时，草稿按段落提取旧稿标题、正文和讲稿，记录 `from_source_slide`、合并页及 `content_mode:keep/edit`，并定位旧稿数字/论述对应的 PDF 原文页；否则从真实 PDF 抽取草稿。每页草稿带 `needs_source_review:true`，自动草稿只是供 Agent 策展的中间模型，不是最终页面的替代品。
 3. Agent 必须阅读真实源文、页面和图注后策展 `/app/work/pages.json`：确立研究问题→方法→结果→限制→结论主线并覆盖主要页型，逐页核对标题、主张、要点、讲稿与引文后清除 `needs_source_review`，全稿策展完成才设 `draft:false`。未策展的草稿在代码层面无法进入 `complete`。
-4. `build_pages.py --replace` 从 `pages.json` 事务性重建：保留旧输出血缘到 `work/iterations/`，按目标模板真实布局/占位符修改 OOXML，必要时用已标记的中间修订显式清除模板示例页（母版/版式/主题保持不变），生成不可变版本、逐页 diff、证据与 gold，运行独立校验、fresh LibreOffice PDF/Poppler PNG 渲染、自动采样视觉记录，并最终绑定动态 `output_contract`。
+4. `build_pages.py --replace` 采用**源页直接导入**：对映射旧页复制完整可编辑 slide tree 及图片、图表、表格、diagram、嵌入工作簿等依赖 part，保持关系 ID 与 payload 字节，仅将 slide-layout 关系重绑到真实目标版式；源占位符按角色/idx 重映射并继承目标几何，无对应占位符的对象保留为带源几何的普通可编辑 shape。keep 页逐字核对旧页科学文本，edit 页导入后再改最终标题/正文；只有明确标记的合并页走文本重建，且不宣称保留全部原生对象。事务保留旧输出血缘、显式清理模板示例页，生成不可变版本、逐页 diff、证据与 gold，运行独立校验、fresh LibreOffice PDF/Poppler PNG 渲染并绑定动态 `output_contract`。
 5. 构建与独立验证通过后，Agent 必须**打开每一页渲染 PNG** 检查溢出、字形、图表比例、图数一致性与页脚，再用 `harbor_case.py review`（逐页 `--reviewed-file` + 检查说明）记录哈希绑定的复核，`finalize` 重算哈希并复核两道门（策展门 + 逐页视觉复核门）后才允许 `passed/complete`；只审部分页会降级为 `issues_found`。若官方 `output_contract` 的某个字段没有可自动证明的值，可用 `work/contract_values.json` 或 `--contract-values` 写入经核实的显式值；无法给出的字段保持 `null`、`partial` 和明确缺失原因，不猜测、不伪造。
 6. 全部核心产物都是真实可打开文件：可编辑 `presentation.pptx`、更新后的 `rendered/presentation.pdf` 与逐页 PNG、`verification.json`、`format-report.json`、`page-gold.json`、版本/历史、`visual-review.json` 与 `result.json`。
 
@@ -22,8 +22,8 @@
 ### 关键方法
 
 - **真实模板基底**：标准库 ZIP/XML 直接编辑 OOXML；master/layout/theme 字节签名、layout 归属、页尺寸和页数均回查。运行时无须 `python-pptx`、PyMuPDF、lxml、Pillow 或 NumPy。目标模板示例页通过显式 `delete_slide` 修订清空，历史标记中间清理状态，最终页数必须等于官方值。
-- **旧稿迁移页账**：旧稿与不同目标模板同时存在时，以目标模板为基底；旧稿页码通过 `from_source_slide` 映射或合并/排除记录进入 adaptation ledger，真实 source/target hash 与源页文本身份可独立重算。后续修订继承同一 lineage，不允许换源、换模板或漏页。
-- **图片与原生图表**：旧稿图片按原字节复制，按目标区域 contain 适配并记录显示 bbox/aspect；图表使用真实 `graphicFrame` 与 chart/workbook 关系复制，保留可编辑原生结构而不是整页截图。
+- **源页保留与迁移页账**：旧稿页码通过 `from_source_slide` 映射或合并/排除记录进入 adaptation ledger；直接导入页记录 source/target slide part、占位符映射、每个复制依赖 part 的源/目标 SHA-256 和 payload 一致性。keep 不是标签：最终标题或要点与源页文本不符即拒绝构建。后续修订继承同一 lineage，不允许换源、换模板或漏页。
+- **原生对象保留**：图片、表格、组合形状、原生图表及其 chart/workbook 关系随源页一并复制，不把科学页面降格为标题+要点，也不用整页截图冒充可编辑稿。直接导入的图表同样进入 `chart-assets.json`；合并页的重建边界单独披露。
 - **证据与事实边界**：页面引文必须连续出现在真实 PDF 页；展示或讲稿中的数字/单位必须出现在引用页；证据图保留原图比例并用真实 300-DPI 裁片核验。`scientific=false` 明确表示该页未被原文证据充分覆盖。
 - **受控几何修复**：低层高级路径仍提供 `set_shape_geometry`，只改明确目标矩形，要求原件 hash、页内边界和防遮挡，禁止改页脚/页码等固定占位符，非目标形状逐字节审计。
 - **字体与主题**：未指定字体时继承实际 run/theme；明确指定时同时检查目标 run、系统字体和实际 PDF 字体匹配，回退不算满足。主题色按真实 sRGB/sysClr 计算声明配对的 WCAG 对比度。
@@ -33,7 +33,16 @@
 
 ## 好效果
 
-v3（本轮）把"完成"从自报状态改为代码强制质量门，并用更高保真夹具真实暴露了六类缺陷后修复：中文任务语言/时长误解析、旧稿段落被合并导致要点粘连丢失、标题/主张重复与封面作者丢失、数字片段截断、真实模板零高度占位符硬拒绝、标题避让与同版式一致性冲突。门控测试（5 组断言）、图表与模板清理回归、以及一个 4 页中文高保真案例均通过；中文案例由 Agent 实际打开全部 4 页渲染图复核后才进入 `complete`，未策展/未复核阶段均正确停在 `partial`。详见 `TEST_RESULTS.md` 的 v3 节。
+v4（本轮）更换核心迁移架构，不再把独立旧稿重建为文本页。实际验证结果：
+
+- 中文 4 页旧稿 + 独立真实模板：构建报告模式为 `direct_import_starting_slides_into_target_template`，第 2–4 页 keep 校验通过，第 1 页导入后编辑；源图只保留一份且字节一致，4 页 fresh PDF/PNG 与独立验证通过，Agent 实际打开全部 4 页后 `complete`。
+- 原生图表旧稿：chart XML 与嵌入工作簿的源/目标 SHA-256 完全一致，真实渲染可见；整页导入的图表被写入 `chart-assets.json`，最终门控后 `complete`。
+- 负例：把 keep 页要点改成源页不存在的话，构建以 `content_mode=keep but final title/bullet differs...` 拒绝，不允许伪保留。
+- 既有五组策展/逐页复核门控及模板示例页清理回归全部通过；PDF 文本核验增加按 shape 实际 bbox 裁取，避免图表标题穿插在换行正文之间造成误报。
+
+这些是当前本地合成/高保真接口案例的软件行为证据，不是正式三案例成绩，也不证明科学叙事或相对基础 Agent 的官方增益。详见 `TEST_RESULTS.md` v4 节。
+
+v3 曾把"完成"从自报状态改为代码强制质量门，并修复中文语言/时长、段落合并、标题/主张重复、数字截断、零高度占位符及同版式几何冲突；五组门控、图表与模板清理回归及中文逐页人工复核通过。
 
 此前 v2 的本地验证记录：
 

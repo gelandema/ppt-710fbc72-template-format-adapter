@@ -1,5 +1,29 @@
 # TEST_RESULTS — ppt-710fbc72
 
+## v4 source-bound direct-import edition (2026-12-22)
+
+Scope: the main old-deck + separate-target-template path now imports the actual source slide tree instead of rebuilding every page from title/bullets. This is a new migration engine path inside the existing immutable-revision/verification framework, not a copied reference package.
+
+**Implemented behavior**
+
+- `resources/source_import.py` copies the editable slide XML and every non-layout internal dependency (media, charts, diagrams, workbooks/OLE etc.) with relationship IDs and source payload hashes; only the real target slide-layout relationship is rebound.
+- Source placeholders are remapped by role/index to the selected target layout and lose direct geometry so target inheritance is real. Unmapped placeholders become ordinary editable shapes with materialized source geometry. Different page sizes use recorded uniform contain scaling for unmapped objects.
+- `content_mode:keep` verifies every final title/bullet against the actual source slide text. `edit` imports first and then edits final title/body. Merged pages remain explicitly reconstructed and do not claim complete native-object preservation.
+- Native charts imported with the slide are emitted into page gold and `chart-assets.json`; copied chart/workbook parts carry source/target SHA-256 and `payload_identical` records.
+- Render verification now clips PDF text to the actual shape bbox when whole-page reading order interleaves a chart title between wrapped body lines. It still requires the full expected paragraph; it is not a missing-text waiver.
+
+**Executed evidence**
+
+1. `work/v8-cjk-paper/out-direct`: four-page Chinese starting deck + separate 11-layout target template. Build mode `direct_import_starting_slides_into_target_template`; independent verification passed; three keep pages verified against source text, cover imported then edited. Original chart/picture payload remained byte-identical and was not duplicated. The Agent actually opened all four final PNGs (source text boxes/chart retained, no clipping/CJK loss), recorded hash-bound review and finalized `passed/complete` (39 artifacts).
+2. `work/v8-direct-chart4`: native chart graphicFrame + chart XML + embedded workbook preserved; chart/workbook source and target SHA-256 match, chart report present, verification passed, simulated every-page gate reached complete. Build mode is direct import.
+3. `work/v8-direct-template4`: target template sample-slide clearing regression passed; two sample slides removed, final official count three, complete after gates.
+4. `work/v8-direct-gated`: all five curation/visual-review gate groups passed after the engine change.
+5. `work/v8-keep-negative-out`: deliberately altered keep bullet was rejected with `content_mode=keep but final title/bullet differs from the imported source slide`; no deck was accepted as preserved.
+6. Module `py_compile` passes. The direct CJK case and chart case distinguish real Agent page inspection from driver-simulated gate completion; the latter tests the gate mechanism, not scientific review.
+
+Limits: table/group/diagram preservation follows generic XML/relationship copying but has not received the same dedicated visual fixture coverage as native charts and pictures. Animations, SmartArt behavior and third-party embedded-object semantics still require native Office inspection. No official score is inferred from these local results.
+
+
 ## v3 quality gates + high-fidelity CJK validation (2026-12-22)
 
 Scope: v3 adds enforced completion gates and fixes real defects found by higher-fidelity fixtures. All results below are local synthetic-interface tests, not official scores.

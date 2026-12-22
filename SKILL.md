@@ -1,9 +1,11 @@
 ---
 name: weekly-skill
-description: "Adapt an academic starting deck and/or paper into a real PowerPoint template with editable placeholders, content-preserving images and native charts, exact source evidence, speaker notes, fresh PDF/PNG rendering, structured verification, and dynamic Harbor output-contract results. Completion requires Agent curation plus an every-page visual review."
+description: "Source-bound academic PPT template adaptation: directly import editable starting-slide trees into a real target master/layout, preserve native charts/tables/images/objects, rebind placeholders, verify keep/edit content and exact evidence, render PDF/PNG, and require Agent curation plus every-page visual review."
 ---
 
-# Academic PPT template and format adaptation
+# Source-bound academic PPT template adaptation
+
+**Primary adaptation rule:** when an actual starting deck and a separate target template exist, directly import each mapped source slide's editable XML tree and its dependent media/chart/diagram/workbook parts, then rebind the slide-layout relationship to the selected real target layout. Do not rebuild an old scientific deck from title/bullet text. Source placeholders are remapped by role/index to target placeholders and inherit target geometry; unmapped placeholders remain ordinary editable shapes with materialized source geometry. Unmapped pictures, groups, tables and other objects are preserved. Merged pages are the only disclosed text-reconstruction exception and never claim editable preservation of charts/SmartArt from every merged source page.
 
 Use only the actual `/input/case.json`, `/input/task.md`, attached PDF, target template and starting deck. Work under `/app/work`; deliver under `/app/output`. Production helpers use the Python standard library plus installed Poppler/LibreOffice/font discovery. Do not install packages or assume third-party libraries. Handle **one case only** per run.
 
@@ -19,7 +21,7 @@ Use only the actual `/input/case.json`, `/input/task.md`, attached PDF, target t
    This inspects/archives the real inputs, writes an early honest `partial` `result.json`, resolves official audience/language/time/slide-count (Chinese cues like `8 分钟`/`中文` supported), chooses real target layouts, drafts `/app/work/pages.json` from the actual starting deck (or source PDF when no text deck exists), extracts byte-identical images and native chart assets, and binds exact PDF-page evidence. Every drafted page carries `needs_source_review:true`; `agent_next` in the payload repeats these obligations. Preparation is not completion.
 
 2. **Curate `pages.json` against the actual sources.** Read the real PDF pages/figure captions and the starting deck. Establish the research-question → methods → results → limitations → conclusion main line and cover required page types (cover/methods/results/conclusion etc.). Keep one bounded `claim` and at most five concise bullets per page. Every `evidence` entry must be a contiguous quote from the cited PDF page; every displayed/spoken number, unit, comparison and figure label must occur in matched evidence (sign/precision/conditions preserved). Do not invent quotes, figures or page counts. When you have actually checked a page, set `needs_source_review:false`; after curating the whole deck set top-level `draft:false`.
-   - Old-deck mappings: `from_source_slide` for direct mappings, `merged_source_slides` for explicitly merged pages; `content_mode:"keep"` only when the old science survived verbatim, otherwise `"edit"`. Merged pages are never single-source keep pages.
+   - Old-deck mappings: `from_source_slide` for direct imports, `merged_source_slides` for explicitly merged pages; `content_mode:"keep"` only when the old title/bullets survive verbatim, otherwise `"edit"`. Build rejects a keep page whose final scientific text differs from the actual imported source slide. Edit pages are imported first and then changed locally. Merged pages are never single-source keep pages.
    - `images`: `{"image_path":..., "rect_in":[l,t,w,h], "source_aspect_ratio":...}`; `charts`: `{"source_deck":..., "source_slide_index":N, "source_shape_id":ID, "rect_in":[...]}`. Both are contain-fitted; charts keep native chart/workbook parts.
    - Unknown dynamic `output_contract` fields: write `/app/work/contract_values.json` as `{"values":{"exact_key":verified_value}}`; never guess semantics.
 
@@ -27,7 +29,7 @@ Use only the actual `/input/case.json`, `/input/task.md`, attached PDF, target t
    ```bash
    python "$SK/resources/build_pages.py" --pages /app/work/pages.json --work /app/work --out /app/output --case /input/case.json --task /input/task.md --replace
    ```
-   Transactional rebuild (old lineage preserved under `work/iterations/`): real target master/layout/theme base, editable placeholders, recorded editable fallbacks for missing or zero-geometry placeholders, layout-uniform title/asset geometry, explicit flagged intermediate `delete_slide` revisions for target-template sample slides, immutable revisions/diffs/gold, independent verification, fresh LibreOffice PDF + Poppler PNGs, `curation-report.json`, derived contract-support reports, automated technical render audit and `result.json`. Repair any failed evidence/overflow/inheritance/geometry/export issue in `pages.json` and rebuild only as needed. After this step the result is still `partial` until step 4.
+   Transactional build (old lineage preserved under `work/iterations/`): real target master/layout/theme base; direct editable source-slide imports for mapped pages; relationship-ID-preserving native payload copies; placeholder remapping and recorded fallbacks; explicit flagged intermediate `delete_slide` revisions for target-template sample slides; immutable revisions/diffs/gold; independent verification including keep-text identity and copied-payload hashes; fresh LibreOffice PDF + Poppler PNGs; `curation-report.json`, `chart-assets.json`, derived contract reports and `result.json`. Imported chart assets are reported from `revision.json`/page gold even when no separate chart insertion occurs. Repair any failed evidence/overflow/inheritance/geometry/export issue in `pages.json` and rebuild only as needed. After this step the result is still `partial` until step 4.
 
 4. **Open EVERY final `rendered/slide-NNN.png`** (plus notes/placeholders when useful): clipping, overflow, tiny text, CJK/math glyphs, image/chart aspect and captions, figure/number agreement with the source, footer/page numbers, theme appearance. Then record the review and re-finalize:
    ```bash
@@ -50,6 +52,9 @@ Use only the actual `/input/case.json`, `/input/task.md`, attached PDF, target t
 | Text overflows fixed box | Shorten/redistribute within the fixed count; never enable `normAutofit`/`spAutoFit` or silent shrink |
 | Template contains sample slides | Explicit flagged intermediate `delete_slide` revisions clear them; final count must equal official count |
 | Title would overlap an image/chart region | Title height is reduced uniformly for every slide sharing that layout (batch consistency) |
+| Keep page differs from actual source scientific text | Build is rejected; restore the text or change to `edit` with evidence-backed final wording |
+| Imported source has no corresponding target placeholder | Preserve it as an ordinary editable shape with materialized source geometry and a fallback record; never drop it |
+| Merged source pages contain native charts/SmartArt | Disclose reconstruction scope; do not claim all merged native objects were preserved |
 | Evidence quote/number not on cited page | Reject or mark `scientific:false`; no conversion/rounding invention |
 | Export/font/render failure | Keep editable PPTX and exact error; remain incomplete |
 | Unknown contract key | Verified `contract_values.json` value, else name the missing information |

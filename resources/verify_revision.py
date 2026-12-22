@@ -549,10 +549,31 @@ def audit_render(pdf, current_sem, render_dir, issues, regenerate=True, old_repo
                 continue
             paragraphs = shape.get("paragraphs", [])
             if len(paragraphs) > 1:
-                expected_shapes.extend("".join(run["text"] for run in paragraph["runs"]) for paragraph in paragraphs if "".join(run["text"] for run in paragraph["runs"]).strip())
+                values = ["".join(run["text"] for run in paragraph["runs"]) for paragraph in paragraphs]
+                values = [value for value in values if value.strip()]
             else:
-                expected_shapes.append(shape["text"])
-        missing = [value for value in expected_shapes if compact(value) not in compact(text)]
+                values = [shape["text"]]
+            expected_shapes.extend({"text": value, "bbox_emu": shape.get("bbox_emu")} for value in values)
+        missing = []
+        for expected in expected_shapes:
+            value = expected["text"]
+            if compact(value) in compact(text):
+                continue
+            # Wrapped lines can be interleaved with a neighboring chart title in
+            # whole-page extraction order. Verify the same full paragraph inside
+            # the actual shape's PDF-point clip before declaring it missing.
+            bbox = expected.get("bbox_emu") or [0, 0, 0, 0]
+            if min(bbox[2:]) > 0:
+                sx = float(page.rect.width) / float(current_sem["slide_width"])
+                sy = float(page.rect.height) / float(current_sem["slide_height"])
+                clip = (bbox[0] * sx - 2, bbox[1] * sy - 2,
+                        (bbox[0] + bbox[2]) * sx + 2, (bbox[1] + bbox[3]) * sy + 2)
+                try:
+                    if compact(value) in compact(page.clipped_text(clip)):
+                        continue
+                except Exception:
+                    pass
+            missing.append(value)
         check(issues, not missing, "render_text_missing", "Rendered page %d lacks expected editable shape text: %s" % (index + 1, missing))
         check(issues, "�" not in text, "replacement_glyph", "Rendered page %d has Unicode replacement glyphs." % (index + 1))
         out_bounds = []

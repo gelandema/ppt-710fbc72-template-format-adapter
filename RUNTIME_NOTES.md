@@ -172,6 +172,14 @@ The legacy verified run was `work/inspection/format-run-04` (66/66: 27 original 
 - Automated visual review samples rendered PNG pixels and records technical checks only (`manual_visual_inspection:false`); an Agent can overwrite it through `harbor_case.py review --note ...` and re-finalize. It is not a scientific or aesthetic certification.
 - Known v2 boundaries: standard DrawingML chart copy only (no data rewriting/SmartArt/table import), old-deck evidence matching requires exact numeric tokens in PDF page text, and template clearing lineage is intentionally visible as multiple history entries.
 
+## v4 direct source-slide import
+
+- For an unmerged `add_slide`, `source_deck` + 1-based `source_slide_index` activates direct import; `content_mode` is `keep` or `edit`. Keep verifies final title/bullets against the actual source slide, while edit imports before replacing final text.
+- The target template remains the package base. Source slide layout relationships alone are rebound to the selected target layout. Other relationship IDs and dependent payload bytes are retained; `revision.json → applied_operations[].imported_source_slide` records placeholder mappings, copied-part source/target hashes, fallbacks and contain scaling.
+- Unmapped source placeholders become ordinary editable shapes with materialized source geometry. Mapped placeholders inherit target geometry. Different slide sizes use uniform contain scaling for unmapped objects.
+- Imported chart assets are included in page gold and `chart-assets.json`. Source-deck images/charts already imported with a slide are not inserted a second time; additional external visuals may still be inserted explicitly.
+- Merged pages do not use direct import and must not claim complete native chart/SmartArt preservation. The render-text check may use a shape-bbox PDF clip to avoid false missing-text failures caused by neighboring chart titles interleaving wrapped lines.
+
 ## v3 completion gates and real-template handling
 
 - `prepare_case.py` defaults to draft-only (`--build` opts into immediate build). Draft pages carry `needs_source_review:true` and the payload includes `agent_next` plus a 900/700/180-second budget policy.

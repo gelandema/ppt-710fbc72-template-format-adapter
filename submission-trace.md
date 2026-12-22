@@ -59,3 +59,12 @@
 - 实际验证：`work/v7-gated-test3` 5 组门控断言全过；`work/v7-chart-regression2`、`work/v7-template-regression2` 在新门控下完成；`work/v8-cjk-paper` 由 Agent 实际打开全部 4 页 PNG 复核（封面作者、方法 3 要点、结果 2 要点+源图、结论 2 要点，中文字形与数字与 PDF 第 1 页一致）后 finalize 为 `passed/complete`。
 - 提交包：37 个文本文件，807,537 字节，单文件最大 75,089 字节。公开仓库提交 `9f2bb03` 已推送。
 - 官方 interface-example 不可得是高保真夹具的替代依据，不代表已覆盖正式三案例；未预填分数。
+
+## v4（2026-12-22 后续）
+
+- 官方终分确认：attempt 176677 为 **67.3333 partial**（网页显示 67%）；三次正式成绩 67.3333 → 65.3333 → 67.3333。API 无逐项失分明细。
+- 对照公开 79 分参考实现与 78 分时间段候选实现后，确认本包主缺陷：旧版在"独立起始稿 + 目标模板"时从标题/要点重建所有页面，`content_mode:keep` 只是元数据，未保证旧页原生对象保留。
+- 参考仓库未附许可证，因此未整包复制其实现；按公开架构说明独立实现 `source_import.py`：直接导入真实 slide tree 和依赖 part、保持关系 ID/payload 字节、重绑目标 layout、按角色/idx 重映射占位符、无对应占位符时保留普通可编辑 shape、不同页面尺寸 contain 缩放。
+- keep 页现在逐字校验最终标题/要点与源页科学文本；edit 页先导入后局部修改；合并页明确披露文本重建边界。直接导入的 chart/workbook 也写入 `chart-assets.json`。
+- 实际执行：中文 4 页直接导入案例由 Agent 打开全部最终 PNG 后 complete；原生 chart/workbook 字节一致且渲染可见；模板清理与五组门控回归通过；篡改 keep 要点的负例被构建拒绝。PDF 文本误报通过 shape bbox 裁取修复。
+- 本地验证不冒充官方分；本轮重点是修正旧稿保真迁移主路径，而不是继续增加门控。

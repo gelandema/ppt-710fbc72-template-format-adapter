@@ -22,6 +22,7 @@ from adaptation_core import (
 from format_audit import picture_measurement
 from ooxml_deck import Shape as OOXMLShape, ShapeCollection, set_text_frame as set_ooxml_text_frame
 from pdf_tools import valid_bbox
+from source_import import import_source_slide
 from revision_core import (
     GEOMETRY_COLLISION_EPSILON_EMU, NON_TEXT, RevisionError, all_layouts, assert_text_fits,
     canonical, check_shape_precondition, check_slide_precondition, choose_layout, compact,
@@ -232,6 +233,21 @@ def find_placeholder(slide, kind):
         if kind == "body" and ("BODY" in ptype or "OBJECT" in ptype or "SUBTITLE" in ptype or "TEXT" in ptype):
             candidates.append(shape)
     return candidates[0] if candidates else None
+
+
+def find_imported_text_shape(slide, kind, exclude=None):
+    """Locate editable text on an imported slide even when the source used text boxes."""
+    placeholder = find_placeholder(slide, kind)
+    if placeholder is not None:
+        return placeholder
+    candidates = [shape for shape in slide.shapes
+                  if getattr(shape, "has_text_frame", False) and shape.text.strip()
+                  and (exclude is None or int(shape.shape_id) != int(exclude.shape_id))]
+    if not candidates:
+        return None
+    if kind == "title":
+        return sorted(candidates, key=lambda shape: (int(shape.top), -int(shape.width), int(shape.shape_id)))[0]
+    return sorted(candidates, key=lambda shape: (-len(shape.text), -(int(shape.width) * int(shape.height)), int(shape.shape_id)))[0]
 
 
 def make_fallback_textbox(slide, prs, role):
@@ -512,17 +528,28 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             if not isinstance(at, int) or not 1 <= at <= len(prs.slides) + 1:
                 raise RevisionError("add_slide.at_index must be an explicit valid 1-based insertion position.")
             layout = choose_layout(prs, operation.get("layout"))
-            slide = add_slide_with_unique_part(prs, layout)
+            direct_record = None
+            direct_source_index = operation.get("source_slide_index")
+            content_mode = operation.get("content_mode", "edit")
+            if direct_source_index is not None:
+                source_deck_path = Path(str(operation.get("source_deck", ""))).expanduser()
+                if not source_deck_path.is_file():
+                    raise RevisionError("Direct-import source deck is missing: %s" % source_deck_path)
+                source_prs = open_presentation(source_deck_path)
+                slide, direct_record = import_source_slide(prs, source_prs, int(direct_source_index), layout)
+            else:
+                slide = add_slide_with_unique_part(prs, layout)
             reorder_slide(prs, len(prs.slides), at)
             added.add(int(slide.slide_id))
-            title = find_placeholder(slide, "title")
-            body = find_placeholder(slide, "body")
-            fallbacks = []
-            if title is None:
+            title = find_imported_text_shape(slide, "title") if direct_record else find_placeholder(slide, "title")
+            body = find_imported_text_shape(slide, "body", exclude=title) if direct_record else find_placeholder(slide, "body")
+            fallbacks = list(direct_record.get("fallbacks", [])) if direct_record else []
+            direct_keep = direct_record is not None and content_mode == "keep"
+            if title is None and not direct_keep:
                 title = make_fallback_textbox(slide, prs, "title")
                 fallbacks.append({"role": "title", "shape_id": int(title.shape_id), "shape_name": title.name,
                                   "reason": "selected real layout has no title placeholder; editable fallback created"})
-            if body is None:
+            if body is None and not direct_keep:
                 body = make_fallback_textbox(slide, prs, "body")
                 fallbacks.append({"role": "body", "shape_id": int(body.shape_id), "shape_name": body.name,
                                   "reason": "selected real layout has no body/object/subtitle placeholder; editable fallback created"})
@@ -544,12 +571,12 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
                     fallbacks.append({"role": role, "shape_id": int(shape.shape_id), "shape_name": shape.name,
                                       "reason": "inherited placeholder had zero width/height; recorded editable fallback geometry applied",
                                       "rect_emu": [int(left), int(top), int(usable_width), int(height)]})
-            if "title_rect_in" in operation:
+            if "title_rect_in" in operation and title is not None:
                 values = operation["title_rect_in"]
                 if not isinstance(values, list) or len(values) != 4:
                     raise RevisionError("title_rect_in must be [left,top,width,height] inches.")
                 title.left, title.top, title.width, title.height = [Inches(float(x)) for x in values]
-            if "body_rect_in" in operation:
+            if "body_rect_in" in operation and body is not None:
                 values = operation["body_rect_in"]
                 if not isinstance(values, list) or len(values) != 4:
                     raise RevisionError("body_rect_in must be [left,top,width,height] inches.")
@@ -579,22 +606,48 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             bullets = operation.get("bullets")
             content = "\n".join([operation["title"], operation["claim"]] + (bullets if isinstance(bullets, list) else []))
             binding = get_binding(operation, content, doc, texts, "add_slide %d" % (index + 1))
-            set_shape_text(title, operation["title"], None, policy, "title")
-            if bullets:
-                set_shape_text(body, "", bullets, policy, "body")
-            elif isinstance(bullets, list):
-                # A deliberately bullet-free page (e.g. cover) must still show its claim
-                # as an editable body/subtitle paragraph instead of rendering blank.
-                set_shape_text(body, operation["claim"], None, policy, "body")
+            if direct_keep:
+                # keep is a verified preservation contract, not metadata. Every final
+                # title/bullet claimed as unchanged must occur in the actual source slide.
+                source_compact = compact(direct_record.get("source_visible_text", ""))
+                for unchanged_text in [operation["title"]] + (bullets if isinstance(bullets, list) else []):
+                    if compact(unchanged_text) not in source_compact:
+                        raise RevisionError("content_mode=keep but final title/bullet differs from the imported source slide; use edit or restore the source text.")
+                record["keep_verified_against_source_text"] = True
             else:
-                raise RevisionError("add_slide requires bullets as an explicit array.")
+                if title is None:
+                    raise RevisionError("Editable imported/new slide has no title target.")
+                set_shape_text(title, operation["title"], None, policy, "title")
+                if body is None:
+                    raise RevisionError("Editable imported/new slide has no body target.")
+                if bullets:
+                    set_shape_text(body, "", bullets, policy, "body")
+                elif isinstance(bullets, list):
+                    # A deliberately bullet-free page (e.g. cover) must still show its claim
+                    # as an editable body/subtitle paragraph instead of rendering blank.
+                    set_shape_text(body, operation["claim"], None, policy, "body")
+                else:
+                    raise RevisionError("add_slide requires bullets as an explicit array.")
             page = {"slide_id": int(slide.slide_id), "slide_index": at, "layout": layout.name, "title": operation["title"],
                     "claim": operation["claim"], "shape_evidence": [], "figure_evidence": [], "picture_assets": [],
                     "fallback_placeholders": fallbacks, "notes_evidence": None}
             gold["pages"].insert(at - 1, page)
-            bind_shape(page, title, binding)
-            bind_shape(page, body, binding, operation["claim"])
+            if title is not None:
+                bind_shape(page, title, binding)
+            if body is not None:
+                bind_shape(page, body, binding, operation["claim"])
+            if direct_record:
+                record["imported_source_slide"] = {key: value for key, value in direct_record.items()
+                                                   if key not in ("source_visible_text", "source_notes")}
+                record["content_mode"] = content_mode
+                page["imported_payloads_identical"] = direct_record.get("all_copied_payloads_identical")
+                page.setdefault("chart_assets", []).extend(direct_record.get("chart_assets", []))
             image_specs = operation.get("images") or []
+            if direct_record:
+                image_specs = [spec for spec in image_specs
+                               if not (isinstance(spec, dict) and isinstance(spec.get("source"), dict)
+                                       and spec["source"].get("kind") == "starting_deck_media"
+                                       and int(spec["source"].get("slide_index", -1)) == int(direct_source_index))]
             if not isinstance(image_specs, list):
                 raise RevisionError("add_slide.images must be an explicit array when supplied.")
             for image_index, image_spec in enumerate(image_specs, 1):
@@ -613,6 +666,11 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
                     {"shape_id": int(picture.shape_id), "shape_name": picture.name, "asset_sha256": asset["sha256"],
                      "display_bbox_emu": asset["display_bbox_emu"], "source": asset.get("source")})
             chart_specs = operation.get("charts") or []
+            if direct_record:
+                chart_specs = [spec for spec in chart_specs
+                               if not (isinstance(spec, dict)
+                                       and Path(str(spec.get("source_deck", ""))).expanduser() == source_deck_path
+                                       and int(spec.get("source_slide_index", -1)) == int(direct_source_index))]
             if not isinstance(chart_specs, list):
                 raise RevisionError("add_slide.charts must be an explicit array when supplied.")
             for chart_index, chart_spec in enumerate(chart_specs, 1):
@@ -652,7 +710,9 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             note_text, note_fields = set_notes(slide, notes, visible_text(slide))
             page["notes_evidence"] = {**note_binding, "fields": note_fields}
             allowed_notes.add(int(slide.slide_id))
-            record.update({"slide_id": int(slide.slide_id), "at_index": at, "title_shape_id": title.shape_id, "body_shape_id": body.shape_id,
+            record.update({"slide_id": int(slide.slide_id), "at_index": at,
+                           "title_shape_id": int(title.shape_id) if title is not None else None,
+                           "body_shape_id": int(body.shape_id) if body is not None else None,
                            "fallback_placeholders": fallbacks})
         elif kind in {"replace_text", "replace_bullets", "bind_evidence"}:
             slide = resolve_slide(prs, operation.get("slide_index"))

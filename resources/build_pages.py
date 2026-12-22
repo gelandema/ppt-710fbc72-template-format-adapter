@@ -154,7 +154,7 @@ def default_image_body_rect(prs, image_count, layout=None):
     return [margin_x, top, body_w, usable_h], rects
 
 
-def page_to_add_operation(page, index, base_prs):
+def page_to_add_operation(page, index, base_prs, starting=None):
     evidence = normalise_evidence(page.get("evidence"))
     bullets = normalise_bullets(page)
     title = page.get("title")
@@ -176,6 +176,13 @@ def page_to_add_operation(page, index, base_prs):
                  "evidence": evidence}
     if page.get("notes_scientific") is not None:
         operation["notes_scientific"] = page["notes_scientific"]
+    source_index = page.get("from_source_slide") or page.get("source_slide")
+    if starting is not None and isinstance(source_index, int) and not page.get("merged_source_slides"):
+        # Directly import the actual source slide tree. Only merged pages use the
+        # explicitly disclosed text-reconstruction path.
+        operation["source_deck"] = str(starting)
+        operation["source_slide_index"] = source_index
+        operation["content_mode"] = page.get("content_mode", "keep")
     if evidence:
         operation["notes_evidence"] = evidence
     images = page.get("images") or []
@@ -378,9 +385,15 @@ def build(pages_path, work, out, case_path=None, task_path=None, replace=False, 
         distinct_target_template = starting is not None and starting.resolve() != target.resolve()
         delete_first = base_count > 0 and (distinct_target_template or base_count != target_count or has_assets)
         if base_count == 0 or delete_first:
-            operations = [page_to_add_operation(page, index, base_prs)
+            operations = [page_to_add_operation(page, index, base_prs, starting=starting)
                           for index, page in enumerate(pages["pages"], 1)]
-            mode = "clear_template_sample_slides_then_add_pages" if delete_first else "add_pages_to_target_template"
+            direct_count = sum(1 for operation in operations if operation.get("source_slide_index") is not None)
+            if direct_count == len(operations):
+                mode = "direct_import_starting_slides_into_target_template"
+            elif direct_count:
+                mode = "mixed_direct_import_and_source_bound_reconstruction"
+            else:
+                mode = "clear_template_sample_slides_then_add_pages" if delete_first else "add_pages_to_target_template"
         else:
             operations = []
             for index, (page, slide) in enumerate(zip(pages["pages"], base_prs.slides), 1):
