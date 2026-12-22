@@ -1,6 +1,20 @@
 # TEST_RESULTS — ppt-710fbc72
 
-## Final fresh execution
+## v2 fast-workflow validation (2026-12-22)
+
+These are later local synthetic interface checks, not official benchmark cases and not an official score. The legacy 66/66 suite below was executed on 2026-12-15 **before** the v2 changes and was **not** re-run as a full suite after them; only the targeted checks below plus module compilation and the adapter selftest were executed after v2 changes.
+
+- `python -m py_compile` on `case_contract.py`, `prepare_case.py`, `build_pages.py`, `deck_assets.py`, `ooxml_deck.py`, `revise_deck.py`, `verify_revision.py`, `harbor_case.py`: passed.
+- `python resources/harbor_case.py selftest`: passed (early partial skeleton, dynamic field binding, missing verification stays partial, case_id mismatch rejection).
+- `work/v3-deck-test`: starting-deck content adaptation into an empty target template; 3/3 old slides mapped, real PDF evidence bound, independent verification passed, fresh PDF/PNG rendered, final `status=passed`, `contract_complete=true`.
+- `work/v3-image-deck-test`: image-only old slide with figure attached to the target layout; embedded picture hash matched source, aspect check passed, final status passed.
+- `work/v4-chart-test`: native chart graphicFrame plus `ppt/charts/chart1.xml` and embedded workbook copied; apply ledger and verification confirmed target/dependency parts; fresh LibreOffice PDF/PNG included the chart; final status passed. `chart-assets.json` recorded target part presence.
+- `work/v5-merge-test`: 3-slide old deck adapted into official 2-slide count by merging old slides 2–3 onto final page; merged-source exclusion ledger present; PDF evidence and final status passed.
+- `work/v6-template-slides-test`: target template with 2 example slides cleared through 2 explicit flagged intermediate `delete_slide` revisions, then 3 adapted pages added; template master/layout/theme protected bytes unchanged, final official count verified, final status passed.
+- `work/v2-contract-test3`: broad dynamic `output_contract` field test; prior unresolved fields (`timing`, `geometry_consistency`, `batch_consistency`, `missing_information`, `uncertainty`, `run_log`, etc.) resolved via derived factual reports and metadata handling; final `contract_complete=true`. This is a synthetic contract-shape test, not proof every possible hidden contract key will auto-resolve.
+- Boundaries: legacy full suite (including low-level geometry/negative tests) not re-run after v2; chart import covers standard DrawingML charts copied by relationship tree, not chart data rewriting; old-deck evidence matching relies on exact numeric tokens/page text and may mark pages `scientific=false` when PDF wording/number formatting differs.
+
+## Final fresh execution (legacy baseline, 2026-12-15)
 
 - Date: 2026-12-15 (Asia/Shanghai runtime).
 - Scope: only `ppt-710fbc72/work/template-format-adapter`; fixtures are generated synthetic interface cases, not answers to any fixed benchmark case.

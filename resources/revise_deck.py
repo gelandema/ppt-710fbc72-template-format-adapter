@@ -20,7 +20,7 @@ from adaptation_core import (
     require_initial_base_is_target, validate_formal_adaptation,
 )
 from format_audit import picture_measurement
-from ooxml_deck import Shape as OOXMLShape, set_text_frame as set_ooxml_text_frame
+from ooxml_deck import Shape as OOXMLShape, ShapeCollection, set_text_frame as set_ooxml_text_frame
 from pdf_tools import valid_bbox
 from revision_core import (
     GEOMETRY_COLLISION_EPSILON_EMU, NON_TEXT, RevisionError, all_layouts, assert_text_fits,
@@ -197,7 +197,9 @@ def base_gold(prs, source_pdf, source_hash):
     return {"schema": "page-gold/1", "source_pdf": str(source_pdf), "source_pdf_sha256": source_hash,
             "scientific_quality": "not assessed; evidence mappings require agent/source review",
             "pages": [{"slide_id": s["slide_id"], "slide_index": s["slide_index"], "layout": s["layout_name"],
-                       "title": next((sh.get("text", "") for sh in s["shapes"] if "TITLE" in sh.get("placeholder", {}).get("type", "")), ""),
+                       "title": next((sh.get("text", "") for sh in s["shapes"]
+                                       if "TITLE" in str(sh.get("placeholder", {}).get("type", "")).upper()
+                                       and "SUBTITLE" not in str(sh.get("placeholder", {}).get("type", "")).upper()), ""),
                        "shape_evidence": [], "figure_evidence": [], "notes_evidence": None} for s in semantics["slides"]]}
 
 
@@ -216,7 +218,7 @@ def bind_shape(page, shape, binding, claim=None):
     page["shape_evidence"].append(record)
     if claim is not None:
         page["claim"] = claim
-    if "TITLE" in str(shape.placeholder_format.type) if shape.is_placeholder else False:
+    if shape.is_placeholder and "TITLE" in str(shape.placeholder_format.type).upper() and "SUBTITLE" not in str(shape.placeholder_format.type).upper():
         page["title"] = shape.text
 
 
@@ -224,11 +226,28 @@ def find_placeholder(slide, kind):
     candidates = []
     for shape in slide.placeholders:
         ptype = str(shape.placeholder_format.type).upper()
-        if kind == "title" and "TITLE" in ptype:
-            return shape
-        if kind == "body" and ("BODY" in ptype or "OBJECT" in ptype):
+        if kind == "title" and "TITLE" in ptype and "SUBTITLE" not in ptype:
+            candidates.append(shape)
+            continue
+        if kind == "body" and ("BODY" in ptype or "OBJECT" in ptype or "SUBTITLE" in ptype or "TEXT" in ptype):
             candidates.append(shape)
     return candidates[0] if candidates else None
+
+
+def make_fallback_textbox(slide, prs, role):
+    """Editable fallback only when the real selected layout lacks that placeholder."""
+    left_margin = Inches(0.7)
+    usable_width = max(Inches(1.0), int(prs.slide_width) - 2 * left_margin)
+    if role == "title":
+        left, top = left_margin, Inches(0.45)
+        height = min(Inches(0.95), max(Inches(0.5), int(prs.slide_height) * 0.18))
+        name = "Fallback editable title"
+    else:
+        left = left_margin
+        top = min(Inches(1.55), max(Inches(1.1), int(prs.slide_height) * 0.22))
+        height = max(Inches(1.0), int(prs.slide_height) - top - Inches(0.65))
+        name = "Fallback editable body"
+    return slide.shapes.add_textbox(left, top, usable_width, height, name=name)
 
 
 def font_size_for(shape, policy, role):
@@ -382,6 +401,69 @@ def insert_clip(slide, operation, region, doc, evidence, staging, op_id):
                      "source_text_min_pt": source_text_min}
 
 
+def insert_picture_asset(slide, operation, prs, staging, op_id):
+    """Place an inventoried PNG/JPEG/etc asset with aspect-preserving contain fit."""
+    raw_path = operation.get("image_path")
+    if not isinstance(raw_path, str) or not raw_path:
+        raise RevisionError("insert_picture requires an explicit inventoried image_path.")
+    source = Path(raw_path).expanduser()
+    if not source.is_absolute():
+        base = operation.get("_spec_dir")
+        source = (Path(base) if base else Path.cwd()) / source
+    if not source.is_file():
+        raise RevisionError("insert_picture image_path does not exist: " + str(source))
+    data = source.read_bytes()
+    digest = sha_bytes(data)
+    expected = operation.get("image_sha256")
+    if expected is not None and str(expected).lower() != digest:
+        raise RevisionError("insert_picture image bytes differ from the inventoried source SHA-256.")
+    kind, content_type = ShapeCollection._image_kind(data, source.suffix)
+    pixels = ShapeCollection.image_dimensions(data, kind)
+    rect = geometry_rect_emu(operation.get("rect_in"), prs)
+    for shape in slide.shapes:
+        occupied = bool(getattr(shape, "has_text_frame", False) and shape.text.strip()) or getattr(shape, "shape_type", None) == 13
+        if occupied and geometry_collision(rect, [int(shape.left), int(shape.top), int(shape.width), int(shape.height)]):
+            raise RevisionError("insert_picture rect overlaps occupied non-target shape %s; choose a free region." % shape.name)
+    x, y, w, h = rect
+    if pixels is not None:
+        native_w, native_h = pixels
+        source_aspect = native_w / float(native_h)
+        basis = "actual image header dimensions"
+    else:
+        source_aspect = operation.get("source_aspect_ratio")
+        basis = "recorded source display bbox aspect (raster dimensions unavailable)"
+        if not isinstance(source_aspect, (int, float)) or not math.isfinite(float(source_aspect)) or source_aspect <= 0:
+            raise RevisionError("Image dimensions could not be decoded and no positive source_aspect_ratio was supplied.")
+        source_aspect = float(source_aspect)
+    if operation.get("fill_rect") is True:
+        raise RevisionError("insert_picture uses aspect-preserving contain; explicit crop/fill_rect is not supported by this portable layer.")
+    width, height = w, int(round(w / source_aspect))
+    if height > h:
+        height, width = h, int(round(h * source_aspect))
+    if width < Inches(0.35) or height < Inches(0.35):
+        raise RevisionError("insert_picture would miniaturize the asset below a legible size.")
+    left, top = x + int((w - width) / 2), y + int((h - height) / 2)
+    tag = operation.get("_asset_tag") or ("%s-op-%02d" % (op_id, operation["_index"] + 1))
+    asset_name = "%s-source.%s" % (tag, kind)
+    asset_path = staging / asset_name
+    asset_path.write_bytes(data)
+    picture = slide.shapes.add_picture(str(asset_path), left, top, width=width, height=height,
+                                       name=operation.get("name") or source.name)
+    display_aspect = width / float(height)
+    maximum = float(operation.get("max_aspect_ratio_error", 0.002))
+    relative_error = abs(display_aspect - source_aspect) / source_aspect
+    if relative_error > maximum + 1e-12:
+        raise RevisionError("insert_picture realized aspect error %.9g exceeds %.9g." % (relative_error, maximum))
+    return picture, {"path": "assets/" + asset_name, "sha256": digest, "stage_path": str(asset_path),
+                     "source_path": str(source), "kind": kind, "bytes": len(data),
+                     "native_pixel_size": list(pixels) if pixels else None,
+                     "source_aspect_ratio": source_aspect, "aspect_basis": basis,
+                     "display_aspect_ratio": display_aspect, "aspect_relative_error": relative_error,
+                     "requested_rect_emu": list(rect), "display_bbox_emu": [left, top, width, height],
+                     "fit_mode": "aspect-preserving contain; no stretch or crop",
+                     "source": copy.deepcopy(operation.get("source"))}
+
+
 def add_slide_with_unique_part(prs, layout):
     """Allocate a first-free slide part and a stable never-current/retired ID."""
     return prs.add_slide(layout)
@@ -395,7 +477,7 @@ def delete_slide(prs, index):
     prs.delete_slide(index)
 
 
-def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging, op_id):
+def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging, op_id, spec_dir=None):
     operations = spec.get("operations", [])
     if not isinstance(operations, list):
         raise RevisionError("operations must be an ordered array.")
@@ -420,8 +502,20 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             added.add(int(slide.slide_id))
             title = find_placeholder(slide, "title")
             body = find_placeholder(slide, "body")
-            if title is None or body is None:
-                raise RevisionError("The selected real layout lacks title and body/object placeholders; choose an adequate actual layout.")
+            fallbacks = []
+            if title is None:
+                title = make_fallback_textbox(slide, prs, "title")
+                fallbacks.append({"role": "title", "shape_id": int(title.shape_id), "shape_name": title.name,
+                                  "reason": "selected real layout has no title placeholder; editable fallback created"})
+            if body is None:
+                body = make_fallback_textbox(slide, prs, "body")
+                fallbacks.append({"role": "body", "shape_id": int(body.shape_id), "shape_name": body.name,
+                                  "reason": "selected real layout has no body/object/subtitle placeholder; editable fallback created"})
+            if "title_rect_in" in operation:
+                values = operation["title_rect_in"]
+                if not isinstance(values, list) or len(values) != 4:
+                    raise RevisionError("title_rect_in must be [left,top,width,height] inches.")
+                title.left, title.top, title.width, title.height = [Inches(float(x)) for x in values]
             if "body_rect_in" in operation:
                 values = operation["body_rect_in"]
                 if not isinstance(values, list) or len(values) != 4:
@@ -433,12 +527,64 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             content = "\n".join([operation["title"], operation["claim"]] + (bullets if isinstance(bullets, list) else []))
             binding = get_binding(operation, content, doc, texts, "add_slide %d" % (index + 1))
             set_shape_text(title, operation["title"], None, policy, "title")
-            set_shape_text(body, "", bullets, policy, "body")
+            if bullets:
+                set_shape_text(body, "", bullets, policy, "body")
+            elif not isinstance(bullets, list):
+                raise RevisionError("add_slide requires bullets as an explicit array.")
             page = {"slide_id": int(slide.slide_id), "slide_index": at, "layout": layout.name, "title": operation["title"],
-                    "claim": operation["claim"], "shape_evidence": [], "figure_evidence": [], "notes_evidence": None}
+                    "claim": operation["claim"], "shape_evidence": [], "figure_evidence": [], "picture_assets": [],
+                    "fallback_placeholders": fallbacks, "notes_evidence": None}
             gold["pages"].insert(at - 1, page)
             bind_shape(page, title, binding)
             bind_shape(page, body, binding, operation["claim"])
+            image_specs = operation.get("images") or []
+            if not isinstance(image_specs, list):
+                raise RevisionError("add_slide.images must be an explicit array when supplied.")
+            for image_index, image_spec in enumerate(image_specs, 1):
+                if not isinstance(image_spec, dict):
+                    raise RevisionError("add_slide.images[%d] must be an object." % (image_index - 1))
+                image_operation = copy.deepcopy(image_spec)
+                image_operation.update({"_index": operation["_index"],
+                                        "_asset_tag": "%s-op-%02d-img-%02d" % (op_id, operation["_index"] + 1, image_index)})
+                picture, asset = insert_picture_asset(slide, image_operation, prs, staging, op_id)
+                assets.append(asset)
+                page.setdefault("picture_assets", []).append(
+                    {"shape_id": int(picture.shape_id), "shape_name": picture.name,
+                     **{k: v for k, v in asset.items() if k not in ("stage_path", "source_path")}})
+                allowed_inserts.add((int(slide.slide_id), int(picture.shape_id)))
+                record.setdefault("inserted_pictures", []).append(
+                    {"shape_id": int(picture.shape_id), "shape_name": picture.name, "asset_sha256": asset["sha256"],
+                     "display_bbox_emu": asset["display_bbox_emu"], "source": asset.get("source")})
+            chart_specs = operation.get("charts") or []
+            if not isinstance(chart_specs, list):
+                raise RevisionError("add_slide.charts must be an explicit array when supplied.")
+            for chart_index, chart_spec in enumerate(chart_specs, 1):
+                if not isinstance(chart_spec, dict):
+                    raise RevisionError("add_slide.charts[%d] must be an object." % (chart_index - 1))
+                rect = chart_spec.get("rect_in")
+                if not isinstance(rect, list) or len(rect) != 4:
+                    raise RevisionError("add_slide.charts[%d] needs rect_in [left,top,width,height] inches." % (chart_index - 1))
+                source_deck = Path(str(chart_spec.get("source_deck", ""))).expanduser()
+                if not source_deck.is_file():
+                    raise RevisionError("Native chart source deck is missing: %s" % source_deck)
+                chart_shape, chart_asset = slide.shapes.add_chart(
+                    source_deck, int(chart_spec["source_slide_index"]), int(chart_spec["source_shape_id"]),
+                    Inches(float(rect[0])), Inches(float(rect[1])), Inches(float(rect[2])), Inches(float(rect[3])),
+                    name="Imported native chart %d" % chart_index)
+                chart_asset = dict(chart_asset)
+                chart_asset["source"] = chart_spec.get("source")
+                chart_asset["source_deck"] = str(source_deck)
+                chart_asset["source_deck_sha256"] = chart_spec.get("source_deck_sha256")
+                page.setdefault("chart_assets", []).append(
+                    {"shape_id": int(chart_shape.shape_id), "shape_name": chart_shape.name, **chart_asset})
+                allowed_inserts.add((int(slide.slide_id), int(chart_shape.shape_id)))
+                record.setdefault("inserted_charts", []).append(
+                    {"shape_id": int(chart_shape.shape_id), "shape_name": chart_shape.name,
+                     "source_chart_part": chart_asset.get("source_chart_part"),
+                     "target_chart_part": chart_asset.get("target_chart_part"),
+                     "copied_parts": chart_asset.get("copied_parts"),
+                     "display_bbox_emu": chart_asset.get("display_bbox_emu"),
+                     "source_bbox_emu": chart_asset.get("source_bbox_emu")})
             notes = operation.get("notes")
             if notes is None:
                 raise RevisionError("Every generated academic slide needs presenter notes distinct from visible content.")
@@ -449,7 +595,8 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             note_text, note_fields = set_notes(slide, notes, visible_text(slide))
             page["notes_evidence"] = {**note_binding, "fields": note_fields}
             allowed_notes.add(int(slide.slide_id))
-            record.update({"slide_id": int(slide.slide_id), "at_index": at, "title_shape_id": title.shape_id, "body_shape_id": body.shape_id})
+            record.update({"slide_id": int(slide.slide_id), "at_index": at, "title_shape_id": title.shape_id, "body_shape_id": body.shape_id,
+                           "fallback_placeholders": fallbacks})
         elif kind in {"replace_text", "replace_bullets", "bind_evidence"}:
             slide = resolve_slide(prs, operation.get("slide_index"))
             target = operation.get("target", {})
@@ -461,7 +608,7 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             before = check_shape_precondition(shape, {**target, **{k: v for k, v in operation.items() if k.startswith("expected_")}})
             if kind == "replace_text" and (not isinstance(operation.get("text"), str) or not operation["text"].strip()):
                 raise RevisionError("replace_text requires nonempty text.")
-            role = operation.get("font_role", "title" if shape.is_placeholder and "TITLE" in str(shape.placeholder_format.type) else "body")
+            role = operation.get("font_role", "title" if shape.is_placeholder and "TITLE" in str(shape.placeholder_format.type).upper() and "SUBTITLE" not in str(shape.placeholder_format.type).upper() else "body")
             content = before.get("text", "") if kind == "bind_evidence" else (operation.get("text", "") if kind == "replace_text" else "\n".join(operation.get("bullets", [])))
             content += "\n" + str(operation.get("claim", ""))
             binding = get_binding(operation, content, doc, texts, "%s %d" % (kind, index + 1))
@@ -565,6 +712,21 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             allowed_inserts.add((int(slide.slide_id), int(picture.shape_id)))
             record.update({"slide_id": int(slide.slide_id), "shape_id": int(picture.shape_id), "shape_name": picture.name,
                            "pdf_page": asset["pdf_page"], "pdf_bbox": asset["pdf_bbox"], "asset_sha256": asset["sha256"]})
+        elif kind == "insert_picture":
+            slide = resolve_slide(prs, operation.get("slide_index"))
+            check_slide_precondition(slide, operation)
+            if spec_dir is not None:
+                operation["_spec_dir"] = str(spec_dir)
+            picture, asset = insert_picture_asset(slide, operation, prs, staging, op_id)
+            assets.append(asset)
+            page = gold_page(gold, slide.slide_id)
+            page.setdefault("picture_assets", []).append({"shape_id": int(picture.shape_id), "shape_name": picture.name,
+                                                          **{k: v for k, v in asset.items() if k not in ("stage_path", "source_path")}})
+            allowed_inserts.add((int(slide.slide_id), int(picture.shape_id)))
+            record.update({"slide_id": int(slide.slide_id), "shape_id": int(picture.shape_id), "shape_name": picture.name,
+                           "asset_sha256": asset["sha256"], "display_bbox_emu": asset["display_bbox_emu"],
+                           "source_aspect_ratio": asset["source_aspect_ratio"], "aspect_basis": asset["aspect_basis"],
+                           "aspect_relative_error": asset["aspect_relative_error"]})
         elif kind == "delete_slide":
             slide = resolve_slide(prs, operation.get("slide_index"))
             check_slide_precondition(slide, operation)
@@ -617,7 +779,8 @@ def geometry_xml_identities(path):
             for slide in prs.slides for shape in slide.shapes}
 
 
-def enforce_candidate(base_path, candidate, base_sem, after_sem, permissions, official, restore=False):
+def enforce_candidate(base_path, candidate, base_sem, after_sem, permissions, official, restore=False,
+                      intermediate_template_clearing=False):
     if [base_sem["slide_width"], base_sem["slide_height"]] != [after_sem["slide_width"], after_sem["slide_height"]]:
         raise RevisionError("Slide size changed; transaction rejected.")
     before_parts, after_parts = protected_parts(base_path), protected_parts(candidate)
@@ -625,7 +788,11 @@ def enforce_candidate(base_path, candidate, base_sem, after_sem, permissions, of
         if after_parts.get(name) != digest:
             raise RevisionError("Original master/layout/theme XML changed: " + name)
     if len(after_sem["slides"]) != official["target_slide_count"]:
-        raise RevisionError("Official target_slide_count is %s, candidate has %s; refusing automatic deletion/addition." % (official["target_slide_count"], len(after_sem["slides"])))
+        clearing_only = (intermediate_template_clearing and not permissions.get("added_slides") and
+                         not permissions.get("inserted_shapes") and
+                         len(after_sem["slides"]) < len(base_sem["slides"]))
+        if not clearing_only:
+            raise RevisionError("Official target_slide_count is %s, candidate has %s; refusing automatic deletion/addition." % (official["target_slide_count"], len(after_sem["slides"])))
     if restore:
         return
     before = {s["slide_id"]: s for s in base_sem["slides"]}
@@ -751,10 +918,11 @@ def revise(spec_path, out):
                 gold = copy.deepcopy(gold)
                 if gold.get("source_pdf_sha256") != sha(pdf_path):
                     raise RevisionError("A revision cannot silently switch source PDF; start a separately identified evidence lineage.")
-                tracking = apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging, expected_id)
+                tracking = apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging, expected_id, spec_dir=spec_path.parent)
                 prs.save(str(candidate))
                 after_sem = deck_semantics(open_presentation(candidate))
-                enforce_candidate(base_path, candidate, base_sem, after_sem, tracking["permissions"], official)
+                enforce_candidate(base_path, candidate, base_sem, after_sem, tracking["permissions"], official,
+                                  intermediate_template_clearing=bool(spec.get("intermediate_template_clearing")))
             deck_hash = sha(candidate)
             core_hash = object_hash(core_semantics(after_sem))
             gold["source_pdf"], gold["source_pdf_sha256"] = str(pdf_path), sha(pdf_path)
@@ -792,6 +960,8 @@ def revise(spec_path, out):
                         "scientific_quality": "not assessed; no passage of technical checks certifies scientific quality"}
             if adaptation is not None:
                 revision["adaptation"] = copy.deepcopy(adaptation)
+            if spec.get("intermediate_template_clearing"):
+                revision["intermediate_template_clearing"] = True
             revision_staged = staging / "revision.json"
             dump(revision_staged, revision)
             entry = {"id": expected_id, "parent": expected_parent, "reason": spec["reason"], "created_utc": created,

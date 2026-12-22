@@ -161,4 +161,13 @@ Run the complete fresh suite with:
 python tests\run_full_suite.py --out work\inspection\NEW-EMPTY-DIRECTORY
 ```
 
-The verified run for this version is `work/inspection/format-run-04` (66/66: 27 original + 16 helper + 12 format + 5 adaptation + 6 geometry; 28 positive and 38 negative).
+The legacy verified run was `work/inspection/format-run-04` (66/66: 27 original + 16 helper + 12 format + 5 adaptation + 6 geometry; 28 positive and 38 negative) on 2026-12-15, before the v2 workflow changes. It was not re-run as a full suite after v2; see `TEST_RESULTS.md` for the later targeted synthetic validations.
+
+## v2 fast workflow and derived reports
+
+- `prepare_case.py` is now the default entry: inspect/archive → early partial `result.json` → role/official resolution → `pages.json` draft → build/verify/render → finalize. `build_pages.py --replace` rebuilds from curated `pages.json` and preserves old output under `work/iterations/`.
+- `pages.json` page fields: `id`, `title`, `claim`, `bullets`, `notes`, `scientific`, `evidence`, `layout`, `from_source_slide`, `merged_source_slides`, `images`, `charts`. Old-deck drafts preserve old titles/body/notes where possible, trim only to layout capacity, attach byte-identical images and copy native standard DrawingML charts with chart/workbook parts.
+- Target templates containing sample slides are cleared through explicit single-operation `delete_slide` intermediate revisions marked `intermediate_template_clearing`; final revisions must hit the official count. Verification allows only flagged intermediate clearing counts below target and still requires exact final count.
+- `harbor_case.py finalize` derives factual support reports (`timing.json`, `claim-evidence.json`, `citation-audit.json`, `preservation.json`, `geometry-report.json`, `chart-assets.json`, `run-log.json`, `comparison.json`, `source-index.json`) from actual outputs and maps common dynamic contract field aliases. `timing.json` is an even allocation of official duration (planning estimate, not measured speaking time). Arbitrary/unknown fields still require verified `work/contract_values.json` or remain unresolved/partial.
+- Automated visual review samples rendered PNG pixels and records technical checks only (`manual_visual_inspection:false`); an Agent can overwrite it through `harbor_case.py review --note ...` and re-finalize. It is not a scientific or aesthetic certification.
+- Known v2 boundaries: standard DrawingML chart copy only (no data rewriting/SmartArt/table import), old-deck evidence matching requires exact numeric tokens in PDF page text, and template clearing lineage is intentionally visible as multiple history entries.

@@ -55,6 +55,11 @@ def object_hash(value):
     return sha_bytes(canonical(value).encode("utf-8"))
 
 
+def title_placeholder_type(value):
+    ptype = str(value or "").upper()
+    return "TITLE" in ptype and "SUBTITLE" not in ptype
+
+
 def norm(value):
     text = unicodedata.normalize("NFKC", str(value or "")).replace("\u00ad", "")
     return re.sub(r"\s+", " ", text).strip()

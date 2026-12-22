@@ -23,7 +23,7 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 from adaptation_core import path_key as adaptation_path_key, validate_formal_adaptation
-from ooxml_deck import NS, Presentation, qn
+from ooxml_deck import NS, Presentation, ShapeCollection, qn
 from pdf_tools import run_process, tool_path
 from revision_core import dump, load, sha
 
@@ -575,7 +575,7 @@ def png_dimensions(blob):
     return width, height
 
 
-def picture_measurement(slide, shape, evaluated, maximum):
+def picture_measurement(slide, shape, evaluated, maximum, binding=None):
     record = {"slide_id": int(slide.slide_id), "shape_id": int(shape.shape_id), "shape_name": shape.name,
               "evaluated_for_policy": bool(evaluated), "display_bbox_emu": list(shape.bbox_emu),
               "rotation_degrees": float(shape.rotation), "srcRect": None}
@@ -587,9 +587,20 @@ def picture_measurement(slide, shape, evaluated, maximum):
             raise ValueError("Embedded image relationship is missing.")
         part = slide.package.rels(slide.partname).target(rel)
         blob = slide.package.parts[part]
-        width, height = png_dimensions(blob)
+        kind, _ = ShapeCollection._image_kind(blob, part.rsplit(".", 1)[-1] if "." in part else "")
+        dimensions = ShapeCollection.image_dimensions(blob, kind)
+        if dimensions is not None:
+            width, height = dimensions
+            measurement_basis = "actual embedded %s header dimensions after real srcRect fractions versus p:spPr/a:xfrm display extent" % kind
+        elif isinstance(binding, dict) and isinstance(binding.get("source_aspect_ratio"), (int, float)) and binding["source_aspect_ratio"] > 0:
+            width, height = float(binding["source_aspect_ratio"]), 1.0
+            measurement_basis = "recorded source display/aspect ratio when the embedded format's dimensions are not decodable with stdlib; honest limitation"
+        else:
+            raise ValueError("Embedded figure dimensions are not measurable from its real image headers.")
         record.update({"image_part": part, "image_sha256": hashlib.sha256(blob).hexdigest(),
-                       "native_png_width": width, "native_png_height": height})
+                       "native_png_width": width if kind == "png" else None,
+                       "native_png_height": height if kind == "png" else None,
+                       "image_kind": kind, "native_width": width, "native_height": height})
         crop = shape.element.find("p:blipFill/a:srcRect", NS)
         fractions = {"l": 0.0, "t": 0.0, "r": 0.0, "b": 0.0}
         if crop is not None:
@@ -610,7 +621,7 @@ def picture_measurement(slide, shape, evaluated, maximum):
         record["relative_error"] = abs(record["display_aspect"] - record["source_aspect"]) / record["source_aspect"]
         record["max_relative_error"] = maximum if evaluated else None
         record["pass"] = record["relative_error"] <= maximum + 1e-12 if evaluated else None
-        record["measurement"] = "native PNG IHDR after real srcRect fractions versus p:spPr/a:xfrm display extent"
+        record["measurement"] = measurement_basis
     except Exception as exc:
         record.update({"measurable": False, "error": str(exc), "pass": False if evaluated else None})
     else:
@@ -635,6 +646,9 @@ def audit_images(out, prs, format_policy, summaries, check, issues):
         for binding in page.get("figure_evidence", []):
             if binding.get("shape_id") is not None:
                 bindings[(int(page.get("slide_id")), int(binding["shape_id"]))] = binding
+        for binding in page.get("picture_assets", []):
+            if binding.get("shape_id") is not None:
+                bindings[(int(page.get("slide_id")), int(binding["shape_id"]))] = binding
     slides = {int(slide.slide_id): slide for slide in prs.slides}
     summary_map = {item["slide_id"]: item for item in summaries}
     records = []
@@ -645,9 +659,11 @@ def audit_images(out, prs, format_policy, summaries, check, issues):
                 continue
             key = (int(slide.slide_id), int(shape.shape_id))
             evaluated = key in bindings
-            record = picture_measurement(slide, shape, evaluated, maximum)
+            record = picture_measurement(slide, shape, evaluated, maximum, bindings.get(key))
             if key in bindings:
                 record["figure_evidence"] = {"path": bindings[key].get("path"), "sha256": bindings[key].get("sha256")}
+                if "source" in bindings[key]:
+                    record["source"] = bindings[key].get("source")
             records.append(record)
             summary_map[int(slide.slide_id)]["pictures"].append(record)
             seen.add(key)
@@ -661,6 +677,7 @@ def audit_images(out, prs, format_policy, summaries, check, issues):
     for slide_id, shape_id in sorted(set(bindings) - seen):
         fail(check, issues, "figure_picture_missing", "page-gold figure_evidence target slide_id %s shape_id %s is not an actual p:pic." % (slide_id, shape_id))
     check["measured"].update({"page_gold_available": gold_path.is_file(), "figure_evidence_count": len(bindings),
+                             "evaluated_picture_count": len(bindings),
                               "pictures": records,
                               "unbound_picture_policy": "All slide p:pic objects are inventoried; only page-gold figure_evidence is failed for aspect distortion by default, so decorative/template images are not condemned without evidence."})
     if not bindings:

@@ -1,45 +1,40 @@
 # Academic PPT template and format adapter
 
-Harbor Skill resources for `ppt-710fbc72`. The formal production scripts use only Python's standard library and local modules. Poppler, LibreOffice and fontconfig/SFNT font discovery are measured system capabilities, not Python package assumptions. Synthetic fixtures and read-only foreign readers in tests are not formal-case answers.
+Harbor Skill resources for `ppt-710fbc72`. Production scripts use only the Python standard library and local modules; Poppler, LibreOffice and system font discovery are measured runtime capabilities, not Python package assumptions. Synthetic fixtures are software interface tests, not answers to any fixed benchmark case.
 
 ## Documents
 
-- `SKILL.md`: authoritative Agent workflow and failure boundaries.
-- `RUNTIME_SCHEMA.md`: inspection → Plan → hash-bound revision spec, evidence and general operations.
-- `RUNTIME_NOTES.md`: font/format policy, old-deck→target adaptation ledger, geometry operations and standalone format audit.
-- `TEST_RESULTS.md`: real test counts, measurements and limitations; no official score claims.
+- `SKILL.md`: authoritative Agent workflow, fast `prepare_case.py → pages.json → build_pages.py` path, review/finalize commands and failure boundaries.
+- `RUNTIME_SCHEMA.md`: low-level inspection → plan → hash-bound revision spec, evidence and general operations (advanced repair path).
+- `RUNTIME_NOTES.md`: font/format policy, old-deck → target adaptation ledger, geometry operations and standalone format audit.
+- `TEST_RESULTS.md`: original 66-test baseline plus the later v2 workflow measurements; no official score claims.
 - `examples/`: synthetic schema examples only.
 
-## Runtime sequence
+## Fast runtime sequence
 
 ```bash
-R=/skills/weekly-skill/resources
-python "$R/inspect_materials.py" --case /input/case.json --task /input/task.md --input-dir /input --out /app/work/inspection
-python "$R/archive_sources.py" --inventory /app/work/inspection --out /app/output/sources
-python "$R/prepare_spec.py" --plan /app/work/plan-v001.json --inventory /app/work/inspection --output-dir /app/output --out /app/work/v001.spec.json
-python "$R/revise_deck.py" --spec /app/work/v001.spec.json --out /app/output
-python "$R/verify_revision.py" --spec /app/output/revision-spec.json --deck /app/output/presentation.pptx --out /app/output --render-mode fresh
-python "$R/harbor_case.py" finalize --case /input/case.json --task /input/task.md --output-dir /app/output
+SK=/skills/weekly-skill
+python "$SK/resources/prepare_case.py" --case /input/case.json --task /input/task.md --work /app/work --out /app/output
+# Inspect/curate /app/work/pages.json only where the real case needs it.
+python "$SK/resources/build_pages.py" --pages /app/work/pages.json --work /app/work --out /app/output --case /input/case.json --task /input/task.md --replace
+python "$SK/resources/harbor_case.py" review --case /input/case.json --task /input/task.md --output-dir /app/output --note "pages checked; state scope"
+python "$SK/resources/harbor_case.py" finalize --case /input/case.json --task /input/task.md --output-dir /app/output
 ```
 
-`prepare_spec.py` requires an Agent-authored Plan and never supplies scientific claims. `revise_deck.py` commits a partial revision; only fresh `verify_revision.py` plus actual visual inspection can support final delivery. Later revisions always use the current presentation and validated history tip.
+`prepare_case.py` inspects/archives real inputs, writes an early honest partial `result.json`, resolves official constraints and roles, drafts `pages.json` from the actual starting deck (or source PDF when no text deck exists), extracts real image/native-chart assets, builds/verifies/render-checks the deck and binds the dynamic output contract. `build_pages.py --replace` transactionally preserves the old output lineage under `work/iterations/`, rebuilds from curated `pages.json`, verifies and renders fresh PDF/PNGs, writes derived contract-support reports and finalizes `result.json`.
 
-## Implemented adaptation capabilities
+## Implemented capabilities
 
-- Real OOXML slide/master/layout/theme inheritance, protected template bytes, placeholders and notes, without `python-pptx`.
-- Source PDF quote/number/unit/bbox evidence, true 300-DPI figure clips, editable text and non-target scope guards.
-- Old starting deck → distinct target template lineage: target is the OOXML base, every old page is mapped or explicitly excluded, source/target/page hashes are independently recomputed and inherited.
-- Explicit `set_shape_geometry`: safe title/body/picture rectangles inside the real slide, occupied-shape collision checks, no footer edits, no text/style changes, and mandatory evidence-figure aspect preservation.
-- Actual OOXML/system/PDF-rendered font evidence; missing/substituted explicit fonts fail rather than being renamed as satisfied.
-- Real theme colors and WCAG measurements for declared pairs; native/display image aspect ratios; same-layout title geometry and whole-deck format summaries.
-- Immutable PPTX/spec/revision/diff/gold versions, restore-as-new-revision, dynamic output-contract binding and honest partials.
+- Real OOXML slide/master/layout/theme inheritance with protected template bytes, placeholder mapping, editable fallback text boxes and native notes, without `python-pptx` at runtime.
+- Old starting-deck content adaptation into target layouts: title/body migration, capacity-only trimming, speaker-notes preservation, `from_source_slide`/merged-source ledger, byte-identical image migration and native chart graphicFrame + chart/workbook part copying.
+- Target templates with sample slides are cleared through explicit intermediate `delete_slide` revisions (flagged in history) while masters/layouts/theme remain untouched; final deck must equal the official count.
+- Source PDF exact page-quote evidence with numeric/unit validation; figure evidence uses true 300-DPI clips and native aspect checks.
+- Fresh LibreOffice PDF and Poppler PNG rendering, independent verification/format audit, sampled automated visual record (technical only; manual inspection is never fabricated).
+- Dynamic output-contract mapping for arbitrary fields plus derived structured reports (`timing.json`, `claim-evidence.json`, `citation-audit.json`, `preservation.json`, `geometry-report.json`, `chart-assets.json`, `run-log.json`, `comparison.json`, `source-index.json`); unresolved fields stay explicit and produce honest `partial`.
+- Immutable revision history, per-page diffs, adaptation lineage inherited across revisions and unavailable-tool/input failures remain non-pass.
 
-## Fresh verification
+## Verification status
 
-```powershell
-python tests\run_full_suite.py --out work\inspection\NEW-EMPTY-DIRECTORY
-```
+The original low-level baseline passed **66/66 tests** (28 positive, 38 negative) on 2026-12-15; that run predates the v2 fast-workflow/chart/template-clearing changes. After the v2 changes, targeted local validations passed: core module compilation, `harbor_case.py selftest`, and synthetic end-to-end runs for plain adaptation, image preservation, native chart preservation, fixed-count merging, and clearing a target template with two sample slides. The full legacy suite was not re-run after the v2 changes; see `TEST_RESULTS.md` for the exact evidence and limits. No official benchmark score is claimed.
 
-The final independent run passed **66/66: 28 positive, 38 negative**, with 13 production resources passing AST standard-library checks. Tests run production CLIs with third-party imports poisoned, create real PPTX/PDF/PNG, and use `python-pptx` only for fixture generation or read-only cross-opening. See `TEST_RESULTS.md` for evidence and boundaries.
-
-Known limits include scanned/OCR-only sources, rotated clips, group-internal edits, native chart/SmartArt/table rewriting, legacy binary PPT, full paragraph/list-style inheritance solving and glyph-level PDF-to-shape font attribution. Geometry/hash/render checks do not replace scientific or aesthetic review.
+Known limits include scanned/OCR-only sources, rotated-page clips, group-internal edits, SmartArt/table rewriting, legacy binary PPT, full paragraph/list-style inheritance solving and glyph-level PDF-to-shape font attribution. Geometry/hash/render checks do not replace scientific or aesthetic review.

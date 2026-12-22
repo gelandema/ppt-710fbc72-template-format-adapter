@@ -170,7 +170,11 @@ def audit_history(out, spec, current_deck, issues):
             cache[entry["id"]] = semantics
             core_hash = object_hash(core_semantics(semantics))
             check(issues, core_hash == entry.get("core_sha256"), "restore_or_core_tamper", "Core semantic hash mismatch at %s." % entry["id"])
-            check(issues, len(semantics["slides"]) == entry.get("official", {}).get("target_slide_count"), "version_slide_count", "Official slide count differs at %s." % entry["id"])
+            stored_revision_for_count = load(out / entry["revision"])
+            clearing_intermediate = (index < len(entries) and stored_revision_for_count.get("intermediate_template_clearing") is True and
+                                     len(semantics["slides"]) <= entry.get("official", {}).get("target_slide_count", 0))
+            check(issues, len(semantics["slides"]) == entry.get("official", {}).get("target_slide_count") or clearing_intermediate,
+                  "version_slide_count", "Official slide count differs at %s." % entry["id"])
             if index == 1:
                 revision = load(out / entry["revision"])
                 base_path = Path(revision["source"]["base_deck"])
@@ -284,7 +288,7 @@ def audit_gold(out, pdf_path, current_sem, issues):
         doc.close()
 
 
-def audit_applied_ops(out, current_sem, revision, issues):
+def audit_applied_ops(out, current_sem, revision, issues, package_parts=None):
     slides, shapes = shape_lookup(current_sem)
     gold = load(out / "page-gold.json")
     bound_keys = {(page.get("slide_id"), binding.get("shape_id")) for page in gold.get("pages", []) for binding in page.get("shape_evidence", [])}
@@ -321,11 +325,31 @@ def audit_applied_ops(out, current_sem, revision, issues):
             if key in figure_bindings:
                 check(issues, figure_bindings[key].get("display_bbox_emu") == applied.get("after_rect_emu"),
                       "operation_geometry_gold_bbox", "Evidence figure display bbox was not updated to the realized rect: %s" % applied)
-        elif kind in {"insert_figure", "add_slide"}:
+        elif kind in {"insert_figure", "add_slide", "insert_picture"}:
             slide = slides.get(slide_id)
             check(issues, slide is not None, "operation_slide_missing", "Declared %s slide missing: %s" % (kind, applied))
             if kind == "insert_figure":
                 check(issues, (slide_id, applied.get("shape_id")) in shapes, "operation_figure_missing", "Declared inserted figure missing: %s" % applied)
+            elif kind == "add_slide":
+                for chart in applied.get("inserted_charts", []) or []:
+                    chart_key = (slide_id, chart.get("shape_id"))
+                    check(issues, chart_key in shapes, "operation_chart_missing",
+                          "Declared imported native chart shape is missing: %s" % chart)
+                    target_part = chart.get("target_chart_part")
+                    parts = package_parts or {}
+                    check(issues, bool(target_part) and target_part in parts, "operation_chart_part_missing",
+                          "Imported chart part is missing from the final package: %s" % chart)
+                    for copied in chart.get("copied_parts", []) or []:
+                        check(issues, copied in parts, "operation_chart_dependency_missing",
+                              "Imported chart dependency part is missing: %s" % copied)
+            elif kind == "insert_picture":
+                shape = shapes.get((slide_id, applied.get("shape_id")))
+                check(issues, shape is not None, "operation_picture_missing", "Declared inserted picture missing: %s" % applied)
+                if shape is not None:
+                    check(issues, shape.get("image_sha256") == applied.get("asset_sha256"), "operation_picture_hash",
+                          "Inserted picture bytes differ from the declared inventoried asset: %s" % applied)
+                    check(issues, shape.get("bbox_emu") == applied.get("display_bbox_emu"), "operation_picture_geometry",
+                          "Inserted picture display bbox differs from the realized aspect-preserving place: %s" % applied)
         elif kind == "delete_slide":
             check(issues, slide_id not in slides, "operation_delete_not_applied", "Deleted slide still exists: %s" % applied)
         elif kind == "move_slide":
@@ -369,7 +393,8 @@ def audit_editable_layout(current_sem, revision, issues):
                 for run in paragraph["runs"]:
                     if not run["text"].strip() or run.get("size_pt") is None:
                         continue
-                    is_title = "TITLE" in shape.get("placeholder", {}).get("type", "")
+                    ptype_value = shape.get("placeholder", {}).get("type", "")
+                    is_title = "TITLE" in str(ptype_value).upper() and "SUBTITLE" not in str(ptype_value).upper()
                     minimum = minima["title_min_pt"] if is_title else minima["body_min_pt"]
                     check(issues, run["size_pt"] >= float(minimum) - .01, "font_size", "%.1f pt text below %.1f pt minimum on slide %s shape %s." % (run["size_pt"], minimum, slide["slide_index"], shape["name"]))
                     # Typefaces otherwise remain inherited from the actual
@@ -559,6 +584,7 @@ def verify(spec_path, deck, out, soffice=None, render_mode="fresh"):
     current_deck = deck.resolve()
     check(issues, current_deck.is_file(), "deck_missing", str(current_deck))
     pdf_path = resolve(spec_path.parent, spec.get("source_pdf"))
+    prs = None
     if current_deck.is_file():
         media, current_parts = open_zip(current_deck, issues)
         try:
@@ -586,7 +612,7 @@ def verify(spec_path, deck, out, soffice=None, render_mode="fresh"):
         current_diff = load(out / "slide-diff.json")
         for key in ("base_slide_count", "current_slide_count", "base_order", "current_order", "pages"):
             check(issues, current_diff.get(key) == computed_diff.get(key), "current_slide_diff", "Current per-page diff differs from base/current independent comparison at " + key)
-        audit_applied_ops(out, current_sem_current, revision, issues)
+        audit_applied_ops(out, current_sem_current, revision, issues, package_parts=set(prs.package.parts) if prs is not None else set())
         audit_editable_layout(current_sem_current, revision, issues)
     if current_deck.is_file():
         audit_gold(out, pdf_path, current_sem, issues)

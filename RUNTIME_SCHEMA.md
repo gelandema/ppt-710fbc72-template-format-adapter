@@ -300,3 +300,39 @@ python resources/evidence_search.py \
 - `verification.json`、`render-result.json`、`render-info.json`、`result.json`。
 
 `result.json` 字段由 case 动态 `output_contract` 最终绑定。`harbor_case.py finalize` 对 unresolved 字段写 null、降级 partial，并列出全部 artifact bytes/hash；不存在或验证不通过时不宣称完整成功。
+
+## 6. v2 快速入口：pages.json
+
+默认 Agent 流程不再手工编写 `plan-v001.json`，而是运行 `prepare_case.py` 后仅编辑 `/app/work/pages.json`，再由 `build_pages.py` 自动生成 plan/spec/revision/verification。低层接口仍完整保留用于复杂修复。
+
+`pages.json` 顶层字段：
+
+| 字段 | 含义 |
+|---|---|
+| `source_pdf` / `starting_deck` / `target_template` | 实际输入路径；目标零页模板或含示例页模板均可，builder 会把模板 master/layout/theme 作为包基底 |
+| `official` | `audience`、`language`、`time_minutes`、`target_slide_count`；最终页数必须严格相等 |
+| `font_policy` / `format_policy` | 同低层 revision spec；默认标题 30pt、正文 20pt、图注 18pt，禁止 auto-shrink |
+| `pages` | 顺序页面数组，长度 = `official.target_slide_count` |
+
+页面对象字段：
+
+| 字段 | 含义 |
+|---|---|
+| `id` | 稳定页 ID（如 p01） |
+| `title` / `claim` / `bullets` / `notes` | 可编辑标题、中心主张、要点数组（1–8 行；允许为空）、独立讲稿 |
+| `scientific` | 仅当该页所有展示/讲稿数字与事实主张被证据覆盖时为 true；否则 false 并保留明确不确定性 |
+| `evidence` | `[{"page":N,"kind":"text","verbatim_quote":"实际原文连续片段"}]`；数字/单位必须出现在引用页中 |
+| `layout` | 目标模板真实布局名称或 index/selector |
+| `from_source_slide` / `merged_source_slides` | 旧稿迁移时直接对应旧页 / 显式合并到该页的其它旧页；构建生成不可变 adaptation ledger |
+| `images` | `[{"image_path":..., "rect_in":[l,t,w,h], "source_aspect_ratio":..., "source":{...}}]`；图片字节原样复制并 contain-fit |
+| `charts` | `[{"source_deck":..., "source_slide_index":N, "source_shape_id":ID, "rect_in":[...], "source":{...}}]`；复制真实 chart graphicFrame、chart XML 与嵌入工作簿 part |
+
+`build_pages.py --pages ... --work ... --out ... --case ... --task ... [--replace]` 会：
+
+1. 校验实际 source/target/starting 文件、官方页数与页面数组长度；
+2. 生成 `work/runs/<id>/plan*.json` 并调用 `prepare_spec.py` → `revise_deck.py`；若目标模板含示例页，先用标记为 `intermediate_template_clearing` 的单个 `delete_slide` 修订显式清空，再加最终 batch `add_slide`；
+3. 调用 `verify_revision.py` fresh 渲染与独立校验；
+4. 物化 speaker notes / outline / page report / change log / derived support reports 并运行 `harbor_case.py finalize`；
+5. `--replace` 把旧输出目录移动到 `work/iterations/`，失败时恢复旧输出。
+
+派生支持报告包括：`timing.json`（官方时长平均分配的规划值，不是实测演讲时间）、`claim-evidence.json`、`citation-audit.json`、`preservation.json`、`geometry-report.json`、`chart-assets.json`、`run-log.json`、`comparison.json`、`source-index.json`。这些文件从实际 revision/visual/format/page-gold 证据生成，供动态 contract 字段绑定；不存在/失败不会被写成完整成功。

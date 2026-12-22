@@ -33,7 +33,7 @@ OFFICIAL_FIELDS = ("audience", "language", "time_minutes", "target_slide_count")
 SHAPE_OPS = {"replace_text", "replace_bullets", "bind_evidence"}
 GEOMETRY_OPS = {"set_shape_geometry"}
 TARGET_OPS = SHAPE_OPS | GEOMETRY_OPS
-SLIDE_OPS = {"set_notes", "insert_figure", "delete_slide"}
+SLIDE_OPS = {"set_notes", "insert_figure", "insert_picture", "delete_slide"}
 STRUCTURAL_OPS = {"add_slide", "delete_slide", "move_slide"}
 KNOWN_OPS = TARGET_OPS | SLIDE_OPS | STRUCTURAL_OPS | {"move_slide"}
 RESERVED_PLAN_FIELDS = {"id", "parent", "base_deck_sha256", "source_pdf_sha256"}
@@ -377,9 +377,9 @@ def prepare_operations(operations, base_path):
             mapping["actual"].update({"slide_index": operation[reference], "slide_id": slide_id,
                                       "expected_slide_hash": actual_slide_hash})
             if kind in SLIDE_OPS or kind == "move_slide":
-                if kind in {"set_notes", "insert_figure"} and slide_id in visible_changed:
+                if kind in {"set_notes", "insert_figure", "insert_picture"} and slide_id in visible_changed:
                     raise PrepareError("Operation %d (%s) needs a slide hash after an earlier visible edit on the same page. "
-                                       "Split revisions or order same-page set_notes before insert_figure; no forward hash was simulated."
+                                       "Split revisions or order same-page set_notes before figure/picture insertion; no forward hash was simulated."
                                        % (index + 1, kind))
                 check_supplied(operation, "expected_slide_hash", actual_slide_hash)
                 if "expected_slide_hash" not in operation:
@@ -426,7 +426,7 @@ def prepare_operations(operations, base_path):
                 if kind in {"replace_text", "replace_bullets", "set_shape_geometry"}:
                     changed_shapes.add((slide_id, shape_id))
                     visible_changed.add(slide_id)
-            if kind == "insert_figure":
+            if kind in {"insert_figure", "insert_picture"}:
                 visible_changed.add(slide_id)
         operations[index] = operation
         mappings.append(mapping)

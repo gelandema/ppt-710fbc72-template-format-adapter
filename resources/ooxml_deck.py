@@ -235,6 +235,77 @@ class Package:
         self.dirty.discard(name)
         self.remove_override(name)
 
+    def content_type_for(self, part):
+        for item in self.content_types().findall(qn("ct:Override")):
+            if item.get("PartName", "").lstrip("/") == part:
+                return item.get("ContentType")
+        extension = part.rsplit(".", 1)[-1].lower() if "." in part else ""
+        for item in self.content_types().findall(qn("ct:Default")):
+            if item.get("Extension", "").lower() == extension:
+                return item.get("ContentType")
+        raise OOXMLerror("No content type recorded for package part " + part)
+
+    def copy_part_from(self, source, source_part):
+        """Copy a binary/XML part with its content type, choosing a new path on conflict."""
+        if source_part not in source.parts:
+            raise OOXMLerror("Source package has no part " + source_part)
+        data = source.parts[source_part]
+        content_type = source.content_type_for(source_part)
+        target = source_part
+        if target in self.parts and self.parts[target] != data:
+            directory = posixpath.dirname(source_part)
+            filename = posixpath.basename(source_part)
+            stem, extension = posixpath.splitext(filename)
+            number = 2
+            while True:
+                candidate = posixpath.join(directory, "%s-copy%d%s" % (stem, number, extension))
+                if candidate not in self.parts or self.parts[candidate] == data:
+                    target = candidate
+                    break
+                number += 1
+        if target not in self.parts:
+            self.parts[target] = data
+            self.zipinfo[target] = None
+        self.ensure_override(target, content_type)
+        return target
+
+    def copy_part_tree_from(self, source, source_part):
+        """Copy a chart part and every internal rel target (style/colors/workbook)."""
+        mapping = {}
+        relationships_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        def visit(name):
+            if name in mapping:
+                return mapping[name]
+            target = self.copy_part_from(source, name)
+            mapping[name] = target
+            rel_name = posixpath.join(posixpath.dirname(name), "_rels", posixpath.basename(name) + ".rels")
+            if rel_name not in source.parts:
+                return target
+            source_rels = source.rels(name)
+            target_rels = self.rels(target)
+            used = {item.get("Id") for item in target_rels.all()}
+            for relation in source_rels.all():
+                relation_type = relation.get("Type")
+                relation_id = relation.get("Id")
+                if relation.get("TargetMode") == "External":
+                    while relation_id in used:
+                        relation_id = "rId%d" % (max([int(x[3:]) for x in used if str(x).startswith("rId") and str(x)[3:].isdigit()] + [0]) + 1)
+                    used.add(relation_id)
+                    ET.SubElement(target_rels.root, qn("pr:Relationship"),
+                                  {"Id": relation_id, "Type": relation_type,
+                                   "Target": relation.get("Target", ""), "TargetMode": "External"})
+                    self.dirty.add(target_rels.name)
+                    continue
+                dependency = source_rels.target(relation)
+                target_dependency = visit(dependency)
+                if relation_id in used:
+                    target_rels.add(relation_type, target_dependency)
+                else:
+                    target_rels.add(relation_type, target_dependency, rid=relation_id)
+                    used.add(relation_id)
+            return target
+        return visit(source_part), mapping
+
     def save(self, path):
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -705,35 +776,223 @@ class ShapeCollection:
     def __getitem__(self, index):
         return list(self)[index]
 
-    def add_picture(self, image_path, left, top, width=None, height=None):
-        data = Path(image_path).read_bytes()
-        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
-            raise OOXMLerror("Only actual rendered PNG source clips are accepted.")
-        from png_tools import read_png
-        dimensions = read_png(image_path)
-        if width is None:
-            width = int(dimensions["width"] / 300 * 914400)
-        if height is None:
-            height = int(dimensions["height"] / 300 * 914400)
+    @staticmethod
+    def _image_kind(data, suffix=""):
+        """Identify real image bytes without changing them (stdlib only)."""
+        suffix = str(suffix).lower().lstrip(".")
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "png", "image/png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return "jpeg", "image/jpeg"
+        if data.startswith((b"GIF87a", b"GIF89a")):
+            return "gif", "image/gif"
+        if data.startswith(b"BM"):
+            return "bmp", "image/bmp"
+        if data.startswith((b"II*\x00", b"MM\x00*")):
+            return "tiff", "image/tiff"
+        if b"<svg" in data[:2048].lower():
+            return "svg", "image/svg+xml"
+        if len(data) >= 44 and data[:4] == b"\x01\x00\x00\x00" and data[40:44] == b" EMF":
+            return "emf", "image/x-emf"
+        if data[:8] in (b"\xd7\xcd\xc6\x9a", b"\x01\x00\x09\x00"):
+            return "wmf", "image/x-wmf"
+        if suffix in {"png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "svg", "emf", "wmf"}:
+            canonical = "jpeg" if suffix == "jpg" else "tiff" if suffix == "tif" else suffix
+            content = {"png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", "bmp": "image/bmp",
+                       "tiff": "image/tiff", "svg": "image/svg+xml", "emf": "image/x-emf", "wmf": "image/x-wmf"}[canonical]
+            return canonical, content
+        raise OOXMLerror("Unsupported or unreadable picture bytes.")
+
+    @staticmethod
+    def image_dimensions(data, kind):
+        """Best-effort stdlib pixel dimensions for common raster headers."""
+        try:
+            if kind == "png" and len(data) >= 24:
+                return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+            if kind == "gif" and len(data) >= 10:
+                return int.from_bytes(data[6:8], "little"), int.from_bytes(data[8:10], "little")
+            if kind == "bmp" and len(data) >= 26:
+                header = int.from_bytes(data[14:18], "little")
+                if header == 12 and len(data) >= 22:
+                    return int.from_bytes(data[18:20], "little"), int.from_bytes(data[20:22], "little")
+                return abs(int.from_bytes(data[18:22], "little", signed=True)), abs(int.from_bytes(data[22:26], "little", signed=True))
+            if kind == "jpeg":
+                pos = 2
+                while pos + 9 <= len(data):
+                    if data[pos] != 0xFF:
+                        pos += 1
+                        continue
+                    while pos < len(data) and data[pos] == 0xFF:
+                        pos += 1
+                    if pos >= len(data):
+                        break
+                    marker = data[pos]
+                    pos += 1
+                    if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
+                        continue
+                    if pos + 2 > len(data):
+                        break
+                    length = int.from_bytes(data[pos:pos + 2], "big")
+                    if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                        if pos + 7 <= len(data):
+                            return int.from_bytes(data[pos + 5:pos + 7], "big"), int.from_bytes(data[pos + 3:pos + 5], "big")
+                    if length < 2:
+                        break
+                    pos += length
+            if kind == "tiff" and len(data) >= 8:
+                endian = "little" if data[:2] == b"II" else "big"
+                offset = int.from_bytes(data[4:8], endian)
+                if 8 <= offset <= len(data) - 2:
+                    count = int.from_bytes(data[offset:offset + 2], endian)
+                    width = height = None
+                    for i in range(min(count, 512)):
+                        entry = offset + 2 + 12 * i
+                        if entry + 12 > len(data):
+                            break
+                        tag = int.from_bytes(data[entry:entry + 2], endian)
+                        typ = int.from_bytes(data[entry + 2:entry + 4], endian)
+                        val = int.from_bytes(data[entry + 8:entry + 12], endian)
+                        if tag == 256:
+                            width = val
+                        elif tag == 257:
+                            height = val
+                        if width and height:
+                            return width, height
+            if kind == "emf" and len(data) >= 32:
+                # EMF rclBounds is inclusive device pixels at bytes 8..24.
+                left = int.from_bytes(data[8:12], "little", signed=True)
+                top = int.from_bytes(data[12:16], "little", signed=True)
+                right = int.from_bytes(data[16:20], "little", signed=True)
+                bottom = int.from_bytes(data[20:24], "little", signed=True)
+                if right > left and bottom > top:
+                    return right - left + 1, bottom - top + 1
+        except Exception:
+            pass
+        return None
+
+    def _add_picture_bytes(self, data, kind, content_type, left, top, width, height, name=None, source_ext=""):
         package = self.owner.package
         number = 1
-        while "ppt/media/image%d.png" % number in package.parts:
+        while "ppt/media/image%d.%s" % (number, kind) in package.parts:
             number += 1
-        target = "ppt/media/image%d.png" % number
+        target = "ppt/media/image%d.%s" % (number, kind)
         package.parts[target] = data
-        package.ensure_default("png", "image/png")
+        package.ensure_default(kind, content_type)
         rels = package.rels(self.owner.partname)
         rel = rels.add(RT["image"], target)
         ids = [shape.shape_id for shape in self]
         shape_id = max(ids + [1]) + 1
+        default_name = "Picture %d" % shape_id
         pic = ET.fromstring("""<p:pic xmlns:p="%s" xmlns:a="%s" xmlns:r="%s">
-<p:nvPicPr><p:cNvPr id="%d" name="Picture %d"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
+<p:nvPicPr><p:cNvPr id="%d" name="%s"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>
 <p:blipFill><a:blip r:embed="%s"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>
 <p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>""" %
-                            (NS["p"], NS["a"], NS["r"], shape_id, shape_id, rel.get("Id"), int(left), int(top), int(width), int(height)))
+                            (NS["p"], NS["a"], NS["r"], shape_id,
+                             str(name if name else default_name).replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;"),
+                             rel.get("Id"), int(left), int(top), int(width), int(height)))
         self.owner.sp_tree.append(pic)
         package.dirty.add(self.owner.partname)
         return Shape(self.owner, pic)
+
+    def add_picture(self, image_path, left, top, width=None, height=None, name=None):
+        path = Path(image_path)
+        data = path.read_bytes()
+        kind, content_type = self._image_kind(data, path.suffix)
+        dimensions = self.image_dimensions(data, kind)
+        if width is None or height is None:
+            if dimensions is None:
+                raise OOXMLerror("Picture dimensions are not decodable from headers; supply explicit width/height from a verified source.")
+            natural_w, natural_h = dimensions
+            if width is None and height is None:
+                width = int(natural_w / 300.0 * 914400)
+                height = int(natural_h / 300.0 * 914400)
+            elif width is None:
+                width = int(int(height) * natural_w / float(natural_h))
+            else:
+                height = int(int(width) * natural_h / float(natural_w))
+        return self._add_picture_bytes(data, kind, content_type, left, top, width, height,
+                                       name=name, source_ext=path.suffix)
+
+    def add_chart(self, source_deck, source_slide_index, source_shape_id, left, top, width, height, name=None):
+        """Import a real native chart graphicFrame and its chart/workbook parts, preserving editability."""
+        source = open_presentation(source_deck)
+        source_slides = list(source.slides)
+        if not (1 <= int(source_slide_index) <= len(source_slides)):
+            raise OOXMLerror("Chart source slide index is outside the actual source deck.")
+        source_slide = source_slides[int(source_slide_index) - 1]
+        source_shape = next((item for item in source_slide.shapes if int(item.shape_id) == int(source_shape_id)), None)
+        if source_shape is None:
+            raise OOXMLerror("Chart source shape id was not found on the source slide.")
+        chart_ns = "{http://schemas.openxmlformats.org/drawingml/2006/chart}chart"
+        chart_node = source_shape.element.find(".//" + chart_ns)
+        if chart_node is None:
+            raise OOXMLerror("Source shape is not a native DrawingML chart graphicFrame.")
+        chart_rid = chart_node.get(qn("r:id"))
+        source_rels = source.package.rels(source_slide.partname)
+        relation = source_rels.get(chart_rid)
+        if relation is None:
+            raise OOXMLerror("Source chart relationship is missing.")
+        source_chart_part = source_rels.target(relation)
+        target_chart_part, mapping = self.owner.package.copy_part_tree_from(source.package, source_chart_part)
+        target_rels = self.owner.package.rels(self.owner.partname)
+        chart_relationship_type = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/chart"
+        new_relation = target_rels.add(chart_relationship_type, target_chart_part)
+        element = copy.deepcopy(source_shape.element)
+        new_chart_node = element.find(".//" + chart_ns)
+        new_chart_node.set(qn("r:id"), new_relation.get("Id"))
+        ids = [shape.shape_id for shape in self]
+        shape_id = max(ids + [1]) + 1
+        c_nv_pr = element.find("p:nvGraphicFramePr/p:cNvPr", NS)
+        if c_nv_pr is not None:
+            c_nv_pr.set("id", str(shape_id))
+            c_nv_pr.set("name", str(name or ("Imported chart %d" % shape_id)))
+        nv_pr = element.find("p:nvGraphicFramePr/p:nvPr", NS)
+        placeholder = nv_pr.find("p:ph", NS) if nv_pr is not None else None
+        if placeholder is not None:
+            nv_pr.remove(placeholder)
+        # Contain-fit the native chart to the requested box without changing its aspect ratio.
+        source_bbox = list(source_shape.bbox_emu)
+        source_w, source_h = max(1, int(source_bbox[2])), max(1, int(source_bbox[3]))
+        target_w, target_h = int(width), int(height)
+        if target_w <= 0 or target_h <= 0:
+            raise OOXMLerror("Chart target box must have positive width and height.")
+        scale = min(target_w / float(source_w), target_h / float(source_h))
+        new_w, new_h = int(round(source_w * scale)), int(round(source_h * scale))
+        new_left = int(round(int(left) + (target_w - new_w) / 2.0))
+        new_top = int(round(int(top) + (target_h - new_h) / 2.0))
+        xfrm = element.find("p:xfrm", NS)
+        if xfrm is None:
+            xfrm = ET.Element(qn("p:xfrm"))
+            element.insert(1, xfrm)
+        for child in list(xfrm):
+            xfrm.remove(child)
+        ET.SubElement(xfrm, qn("a:off"), {"x": str(new_left), "y": str(new_top)})
+        ET.SubElement(xfrm, qn("a:ext"), {"cx": str(new_w), "cy": str(new_h)})
+        self.owner.sp_tree.append(element)
+        self.owner.package.dirty.add(self.owner.partname)
+        return Shape(self.owner, element), {
+            "source_chart_part": source_chart_part, "target_chart_part": target_chart_part,
+            "copied_parts": sorted(mapping.values()), "source_shape_id": int(source_shape_id),
+            "source_slide_index": int(source_slide_index), "display_bbox_emu": [new_left, new_top, new_w, new_h],
+            "source_bbox_emu": source_bbox, "aspect_ratio_preserved": True,
+        }
+
+    def add_textbox(self, left, top, width, height, name="Editable text box", text=""):
+        """Create a real editable OOXML text box (fallback when a layout lacks a placeholder)."""
+        ids = [shape.shape_id for shape in self]
+        shape_id = max(ids + [1]) + 1
+        safe_name = str(name).replace("&", "&amp;").replace("<", "&lt;").replace('"', "&quot;")
+        if int(width) <= 0 or int(height) <= 0:
+            raise OOXMLerror("Text box needs positive width and height.")
+        sp = ET.fromstring("""<p:sp xmlns:p="%s" xmlns:a="%s">
+<p:nvSpPr><p:cNvPr id="%d" name="%s"/><p:cNvSpPr txBox="1"/><p:nvPr/></p:nvSpPr>
+<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/></p:spPr>
+<p:txBody><a:bodyPr wrap="square"><a:noAutofit/></a:bodyPr><a:lstStyle/><a:p><a:r><a:t>%s</a:t></a:r></a:p></p:txBody></p:sp>""" %
+                            (NS["p"], NS["a"], shape_id, safe_name, int(left), int(top), int(width), int(height),
+                             str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")))
+        self.owner.sp_tree.append(sp)
+        self.owner.package.dirty.add(self.owner.partname)
+        return Shape(self.owner, sp)
 
 
 class PartOwner:
