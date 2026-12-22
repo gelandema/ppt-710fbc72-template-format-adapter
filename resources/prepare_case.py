@@ -122,13 +122,26 @@ def trim_excerpt(text, limit, min_len=16):
         return text
     cut = text[:limit]
     # Prefer a natural boundary without changing the source substring.
-    for pattern in (r"[.!?。！？；;]\s", r"[,，:：]\s", r"\s"):
-        matches = list(re.finditer(pattern, cut))
-        if matches and matches[-1].start() >= min_len:
-            candidate = cut[:matches[-1].start()].rstrip(" ,，:：;；")
+    # CJK text has no spaces, so boundaries must not require trailing whitespace;
+    # sentence dots must not split decimals such as 72.4.
+    result = None
+    for pattern in (r"(?<!\d)[.!?](?!\d)|[。！？；;]", r"[,，、:：]", r"\s"):
+        matches = [match for match in re.finditer(pattern, cut) if match.start() >= min_len]
+        if matches:
+            candidate = cut[:matches[-1].start()].rstrip(" ,，、:：;；")
             if len(candidate) >= min_len:
-                return candidate
-    return cut[:limit].rstrip()
+                result = candidate
+                break
+    if result is None:
+        result = cut.rstrip()
+    # Never end a claim on a bare numeric fragment (e.g. "本文 120"): drop that clause.
+    if re.search(r"[\d%％]$", result) and len(result) < len(text):
+        match = re.search(r"^(.*[,，、。；;:\s])[^,，、。；;:\s]*$", result)
+        if match:
+            candidate = match.group(1).rstrip(" ,，、:：;；")
+            if len(candidate) >= min_len:
+                result = candidate
+    return result
 
 
 def cjk_ratio(text):
@@ -291,7 +304,7 @@ def fit_bullets(raw_bullets, layout, font_pt=20.0, max_bullets=5, title_page=Fal
             seen.add(key)
             cleaned.append(text)
     if title_page:
-        max_bullets = min(max_bullets, 1)
+        max_bullets = min(max_bullets, 2)
     width_pt, height_pt = body_fit_box(layout, font_pt)
     kept, trimmed = [], []
     used_h = 0.0
@@ -332,14 +345,24 @@ def extract_old_slides(starting_path):
     for slide in semantics.get("slides", []):
         title, texts = "", []
         for shape in slide.get("shapes", []):
-            text = norm(shape.get("text", ""))
+            # Paragraph boundaries are scientific bullet structure: never flatten them
+            # into one space-joined blob (which merged and dropped old-deck bullets).
+            paragraphs = shape.get("paragraphs") or []
+            if paragraphs:
+                para_texts = [norm("".join(run.get("text", "") for run in paragraph.get("runs", [])))
+                              for paragraph in paragraphs]
+                # Keep real newlines until the per-line bullet split below; norm() here
+                # would collapse paragraph boundaries and merge independent bullets.
+                text = "\n".join(item for item in para_texts if item).strip()
+            else:
+                text = str(shape.get("text", "")).strip()
             if not text:
                 continue
             ptype = str((shape.get("placeholder") or {}).get("type", "")).upper()
             if any(token in ptype for token in ("SLIDE_NUMBER", "FOOTER", "DATE", "HEADER")):
                 continue
             if "TITLE" in ptype and "SUBTITLE" not in ptype and not title:
-                title = text
+                title = norm(text)
             else:
                 texts.append(text)
         bullets = []
@@ -479,12 +502,19 @@ def old_deck_pages(starting_path, target_count, pdf_pages_raw, title_layout, con
             raw_bullets.extend(slide.get("bullets", []))
             if slide.get("notes"):
                 raw_notes.append(slide["notes"])
+        # The old title must never reappear as a visible bullet (dedupe by normalized text).
+        raw_bullets = [item for item in raw_bullets if norm(item) and norm(item) != raw_title]
         layout = title_layout if target_index == 1 else content_layout
         bullets, trims = fit_bullets(raw_bullets, layout, 20.0, max_bullets=5, title_page=(target_index == 1))
-        claim_source = next((item for item in bullets if len(item) >= 24), bullets[0] if bullets else raw_title)
+        # Claim must add information beyond the title, especially on the cover.
+        claim_candidates = [item for item in bullets if norm(item) != raw_title and norm(item) != norm(title)]
+        claim_source = next((item for item in claim_candidates
+                             if len(item) >= (12 if cjk_ratio(item) > 0.25 else 24)),
+                            claim_candidates[0] if claim_candidates else raw_title)
         claim = trim_excerpt(claim_source, 190 if cjk_ratio(claim_source) <= 0.25 else 110, min_len=8)
-        if target_index == 1 and not bullets:
-            bullets, _ = fit_bullets([claim], layout, 20.0, max_bullets=1, title_page=True)
+        if target_index == 1:
+            # Cover: the claim becomes the subtitle/lead, so do not also repeat it as a bullet.
+            bullets = [item for item in bullets if item is not claim_source]
         visible = [title] + bullets
         raw_note_text = " ".join(raw_notes)
         notes_context = raw_note_text or claim
@@ -501,6 +531,9 @@ def old_deck_pages(starting_path, target_count, pdf_pages_raw, title_layout, con
                                 "bullets_kept_count": len(bullets),
                                 "bullet_trims": trims,
                                 "pdf_evidence_token_overlap": match_score}}
+        # content_mode mirrors whether the old slide's science survived verbatim.
+        unchanged_science = (title == raw_title and bullets == raw_bullets and not trims)
+        page["content_mode"] = "keep" if unchanged_science and len(group) == 1 else "edit"
         if len(group) > 1:
             page["merged_source_slides"] = group[1:]
             page["draft_notes"]["merged_source_slides"] = group[1:]
@@ -770,6 +803,12 @@ def draft_pages(case, task_text, inventory, work, force=False):
         page["id"] = "p%02d" % (index + 1)
         page.setdefault("evidence", [])
         page.setdefault("scientific", False)
+        # Every auto-drafted page is a candidate, not a curated result. The Agent must
+        # verify it against the actual source and clear this flag before `complete`.
+        page.setdefault("needs_source_review", True)
+        page.setdefault("source_review_note",
+                        "Auto-extractive draft: confirm title/claim/bullets/notes against the actual source page(s), "
+                        "check every number/unit in the bound evidence, then set needs_source_review=false.")
         page.setdefault("images", [])
         page.setdefault("layout", {"name": title_layout["name"]} if index == 0 else {"name": content_layout["name"]})
     attached = []
@@ -798,6 +837,14 @@ def draft_pages(case, task_text, inventory, work, force=False):
         "pages": pages,
         "uncertainty": off_uncertainties,
         "reason": "Automated content-preserving extractive draft from actual source/starting deck into target layouts; Agent must review narrative, evidence and visual fit before final delivery.",
+        "agent_next": ("1) Read the actual source PDF/starting deck and this draft. 2) Curate pages.json: establish the "
+                       "research-question/methods/results/limitations/conclusion main line, cover required page types, "
+                       "keep one bounded claim and at most five concise bullets per page, replace weak evidence with exact "
+                       "contiguous source quotes, preserve every number/unit/figure label. 3) Set draft=false and clear "
+                       "needs_source_review on every page you actually checked. 4) Run build_pages.py --replace. "
+                       "5) Open EVERY rendered PNG, then harbor_case.py review with --note and every --reviewed-file; "
+                       "finalize only after that. Auto draft + auto render is never completion."),
+        "runtime_policy": "Prepare once, curate once, build once; stop new work by 700 s and reserve at least 180 s for export and every-page review within the 900 s case budget.",
     }
     pages_path = work / "pages.json"
     if pages_path.is_file() and not force:
@@ -808,7 +855,7 @@ def draft_pages(case, task_text, inventory, work, force=False):
     return pages_payload, pages_path, pages_path, roles
 
 
-def prepare(case_path, task_path, work, out, input_dir=None, force=False, build=True, archive_sources_flag=True):
+def prepare(case_path, task_path, work, out, input_dir=None, force=False, build=False, archive_sources_flag=True):
     case_path, task_path, work, out = (Path(case_path).resolve(), Path(task_path).resolve(),
                                        Path(work).resolve(), Path(out).resolve())
     work.mkdir(parents=True, exist_ok=True)
@@ -833,7 +880,9 @@ def prepare(case_path, task_path, work, out, input_dir=None, force=False, build=
     task_text = task_path.read_text(encoding="utf-8-sig")
     pages_payload, pages_path, selected_path, roles = draft_pages(case, task_text, None, work, force=force)
     profile.update({"pages": str(selected_path), "slide_count": len(pages_payload["pages"]),
-                    "roles": str(work / "roles.json"), "draft": True})
+                    "roles": str(work / "roles.json"), "draft": True,
+                    "agent_next": pages_payload.get("agent_next"),
+                    "runtime_policy": pages_payload.get("runtime_policy")})
     if build:
         from build_pages import build as build_pages
         build_result = build_pages(pages_path, work, out, case_path=case_path, task_path=task_path,
@@ -854,11 +903,13 @@ def main():
     parser.add_argument("--out", default="/app/output", type=Path)
     parser.add_argument("--input-dir", type=Path)
     parser.add_argument("--force", action="store_true", help="Re-inspect and overwrite pages.json (Agent edits are lost).")
-    parser.add_argument("--no-build", action="store_true", help="Draft pages only; do not render yet.")
+    parser.add_argument("--no-build", action="store_true", help="(Legacy no-op) Draft only is now the default.")
+    parser.add_argument("--build", action="store_true",
+                        help="Also build/render immediately. Result still stays partial until Agent curation and every-page visual review.")
     args = parser.parse_args()
     try:
         profile = prepare(args.case, args.task, args.work, args.out, input_dir=args.input_dir,
-                          force=args.force, build=not args.no_build)
+                          force=args.force, build=bool(args.build) and not args.no_build)
         return 0
     except Exception as exc:
         print("PREPARE CASE FAILED: " + str(exc), file=sys.stderr)

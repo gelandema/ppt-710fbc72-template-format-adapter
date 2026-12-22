@@ -1,5 +1,35 @@
 # TEST_RESULTS — ppt-710fbc72
 
+## v3 quality gates + high-fidelity CJK validation (2026-12-22)
+
+Scope: v3 adds enforced completion gates and fixes real defects found by higher-fidelity fixtures. All results below are local synthetic-interface tests, not official scores.
+
+**Quality gates (work/v7-gated-test3, 5 assertion groups, all pass):**
+
+1. `prepare_case.py` defaults to draft-only: no auto build, every page `needs_source_review=true`, payload includes `agent_next` + 900 s/700 s/180 s budget policy.
+2. Uncurated draft build: independent verification `passed` but `status=partial`, `curation_status=awaiting_agent_curation`.
+3. Curated but unreviewed build: `partial` with `pipeline_status=awaiting_agent_visual_review`.
+4. Reviewing only 1 of N rendered pages: downgraded to `issues_found`, remains `partial`.
+5. Full every-page hash-bound review + finalize: `passed/complete`, `contract_complete=true`.
+
+**Regressions under the new gates (all pass):** `work/v7-chart-regression2` (native chart + workbook parts preserved, complete after gates) and `work/v7-template-regression2` (2 template sample slides cleared via flagged intermediate revisions, final official count 3, complete after gates). `harbor_case.py selftest` and module `py_compile` pass.
+
+**High-fidelity CJK case (work/v8-cjk-paper):** 4-slide Chinese starting deck + real 11-layout OOXML target template + Chinese source PDF with figure. This fixture exposed and drove fixes for six real defects:
+
+1. Chinese task misclassified as English (`Chinese cue` label bug) and `8 分钟` unparsed (generic minute pattern missing) — both fixed in `case_contract.py`.
+2. Old-deck paragraphs were space-merged, causing merged/dropped bullets — extraction now preserves per-paragraph lines (`extract_old_slides`).
+3. Title text reappeared as a bullet; cover claim duplicated as bullet; CJK claim-length threshold dropped authors — title/claim dedupe + CJK thresholds fixed.
+4. Claims truncated at bare numeric fragments (e.g. `本文 120`) — `trim_excerpt` now uses CJK punctuation boundaries without requiring whitespace, never splits decimals, and drops trailing bare-number clauses.
+5. Real template's zero-height inherited placeholders caused hard build rejection — recorded editable fallback geometry now applies to the actual placeholder; zero-size template-native date/footer/slide-number chrome is excluded from bounds checks (not edited content).
+6. Title-vs-asset collision fix initially broke same-layout title consistency — avoidance height is now precomputed per layout and applied uniformly to every slide sharing it.
+
+Final CJK run: verification `passed`; the Agent then **actually opened all 4 rendered PNGs** (cover title+authors, methods 3 bullets, results 2 bullets + source chart, conclusion 2 bullets; CJK glyphs intact, no clipping, chart aspect preserved, numbers 72.4%→85.1%, 6→2, n=120 match PDF page 1), recorded `agent_reviewed_pass` with all 4 reviewed files, and finalize reached `passed/complete` with 40 artifacts. Earlier uncurated/unreviewed stages of the same case correctly stayed `partial`.
+
+**Path-type bug found by the gate test:** `materialize_reports` now coerces `case_path`/`task_path` to `Path` (a crashed finalize previously left a stale `result.json` looking complete).
+
+Limits: v3 gate/regression drivers simulate curation by flag edits (they test the gate mechanism, not scientific review); only the v8 CJK case included actual Agent page inspection. The legacy 66/66 suite still predates v2/v3 and was not re-run as a full suite. Official `interface-example` resources are not publicly downloadable (verified via CLI/ARM/web); high-fidelity fixtures are the local substitute, not the hidden cases.
+
+
 ## v2 fast-workflow validation (2026-12-22)
 
 These are later local synthetic interface checks, not official benchmark cases and not an official score. The legacy 66/66 suite below was executed on 2026-12-15 **before** the v2 changes and was **not** re-run as a full suite after them; only the targeted checks below plus module compilation and the adapter selftest were executed after v2 changes.

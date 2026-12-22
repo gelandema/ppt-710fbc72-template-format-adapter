@@ -485,6 +485,21 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
     allowed_geometry = set()
     target_categories = {}
     added, deleted, moved = set(), set(), set()
+    # Pre-compute per-layout asset top limits so title-avoidance geometry is identical
+    # for every slide sharing a real layout (batch consistency, not per-page drift).
+    layout_asset_tops = {}
+    for pre_operation in operations:
+        if not isinstance(pre_operation, dict) or pre_operation.get("op") != "add_slide":
+            continue
+        try:
+            pre_layout = choose_layout(prs, pre_operation.get("layout"))
+        except Exception:
+            continue
+        for asset_key in ("images", "charts"):
+            for asset_spec in pre_operation.get(asset_key) or []:
+                rect = asset_spec.get("rect_in") if isinstance(asset_spec, dict) else None
+                if isinstance(rect, list) and len(rect) == 4:
+                    layout_asset_tops.setdefault(pre_layout.partname, []).append(float(rect[1]))
     for index, operation in enumerate(operations):
         if not isinstance(operation, dict) or not operation.get("op"):
             raise RevisionError("Each operation needs an explicit op; no global beautification/reordering is inferred.")
@@ -511,6 +526,24 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
                 body = make_fallback_textbox(slide, prs, "body")
                 fallbacks.append({"role": "body", "shape_id": int(body.shape_id), "shape_name": body.name,
                                   "reason": "selected real layout has no body/object/subtitle placeholder; editable fallback created"})
+            for role, shape in (("title", title), ("body", body)):
+                if shape is not None and min(int(shape.width), int(shape.height)) <= 0:
+                    # Real templates can carry zero-height/zero-width inherited placeholder
+                    # geometry. Apply a recorded, consistent editable rectangle to the actual
+                    # placeholder (inheritance preserved) instead of rejecting the whole case.
+                    left_margin = Inches(0.7)
+                    usable_width = max(Inches(1.0), int(prs.slide_width) - 2 * left_margin)
+                    if role == "title":
+                        left, top = left_margin, Inches(0.45)
+                        height = min(Inches(0.95), max(Inches(0.5), int(prs.slide_height) * 0.18))
+                    else:
+                        left = left_margin
+                        top = min(Inches(1.55), max(Inches(1.1), int(prs.slide_height) * 0.22))
+                        height = max(Inches(1.0), int(prs.slide_height) - top - Inches(0.65))
+                    shape.left, shape.top, shape.width, shape.height = left, top, usable_width, height
+                    fallbacks.append({"role": role, "shape_id": int(shape.shape_id), "shape_name": shape.name,
+                                      "reason": "inherited placeholder had zero width/height; recorded editable fallback geometry applied",
+                                      "rect_emu": [int(left), int(top), int(usable_width), int(height)]})
             if "title_rect_in" in operation:
                 values = operation["title_rect_in"]
                 if not isinstance(values, list) or len(values) != 4:
@@ -521,6 +554,26 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
                 if not isinstance(values, list) or len(values) != 4:
                     raise RevisionError("body_rect_in must be [left,top,width,height] inches.")
                 body.left, body.top, body.width, body.height = [Inches(float(x)) for x in values]
+            # Keep the title clear of explicitly placed image/chart regions: when a
+            # fallback/taller title would dip into the topmost asset, reduce only its
+            # height (never move the asset, never shrink text below policy).
+            asset_tops = []
+            for asset_key in ("images", "charts"):
+                for asset_spec in operation.get(asset_key) or []:
+                    rect = asset_spec.get("rect_in") if isinstance(asset_spec, dict) else None
+                    if isinstance(rect, list) and len(rect) == 4:
+                        asset_tops.append(float(rect[1]))
+            asset_tops.extend(layout_asset_tops.get(layout.partname, []))
+            if asset_tops and title is not None:
+                min_asset_top = min(asset_tops)
+                title_bottom = (int(title.top) + int(title.height)) / 914400.0
+                if title_bottom > min_asset_top:
+                    new_height = max(Inches(0.5), Inches(min_asset_top) - int(title.top) - Inches(0.06))
+                    if new_height < int(title.height):
+                        title.height = new_height
+                        fallbacks.append({"role": "title", "shape_id": int(title.shape_id), "shape_name": title.name,
+                                          "reason": "title height reduced so its bottom stays above the topmost image/chart region",
+                                          "asset_top_in": min_asset_top})
             if not isinstance(operation.get("title"), str) or not operation["title"].strip() or not isinstance(operation.get("claim"), str) or not operation["claim"].strip():
                 raise RevisionError("add_slide requires a concise title and central claim authored from actual evidence.")
             bullets = operation.get("bullets")
@@ -529,7 +582,11 @@ def apply_operations(prs, spec, gold, doc, texts, policy, format_policy, staging
             set_shape_text(title, operation["title"], None, policy, "title")
             if bullets:
                 set_shape_text(body, "", bullets, policy, "body")
-            elif not isinstance(bullets, list):
+            elif isinstance(bullets, list):
+                # A deliberately bullet-free page (e.g. cover) must still show its claim
+                # as an editable body/subtitle paragraph instead of rendering blank.
+                set_shape_text(body, operation["claim"], None, policy, "body")
+            else:
                 raise RevisionError("add_slide requires bullets as an explicit array.")
             page = {"slide_id": int(slide.slide_id), "slide_index": at, "layout": layout.name, "title": operation["title"],
                     "claim": operation["claim"], "shape_evidence": [], "figure_evidence": [], "picture_assets": [],

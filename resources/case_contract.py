@@ -222,7 +222,7 @@ def discover_official(case, task_text):
         for pattern, label in patterns:
             match = re.search(pattern, task_text, re.I)
             if match:
-                language = match.group(1).strip() if match.lastindex else ("中文" if "中文" in label else "English")
+                language = match.group(1).strip() if match.lastindex else ("中文" if "Chinese" in label else "English")
                 sources["language"] = label
                 break
     if language is None:
@@ -257,6 +257,7 @@ def discover_official(case, task_text):
             (r"(\d+(?:\.\d+)?)\s*(?:分钟|min(?:ute)?s?)\s*(?:的)?(?:学术|口头|报告|汇报|演讲)", 1.0),
             (r"(\d+(?:\.\d+)?)\s*[- ]?min(?:ute)?\s*(?:talk|presentation|report)", 1.0),
             (r"(\d+(?:\.\d+)?)\s*(?:minutes?|mins?)\b", 1.0),
+            (r"(?<![\d.])(\d+(?:\.\d+)?)\s*分钟", 1.0),
         )
         for pattern, factor in patterns:
             match = re.search(pattern, task_text, re.I)

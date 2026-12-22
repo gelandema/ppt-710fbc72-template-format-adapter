@@ -11,10 +11,10 @@
 ### 输入、流程与输出
 
 1. `prepare_case.py` 一条命令完成真实输入盘点与原文归档、提前写出诚实的 partial `result.json`、解析 `case.json`/`task.md` 的受众/语言/时长/页数等官方约束，并从真实输入生成 `pages.json` 草稿。
-2. 当存在含文字的起始稿时，草稿把旧稿标题、正文和讲稿迁入目标模板的真实版式与占位符，按实际容量只做删减式截短，记录 `from_source_slide` 与合并页，并定位旧稿数字/论述对应的 PDF 原文页；否则从真实 PDF 抽取草稿。真实图片按字节原样提取，原生图表连同图表 XML 与嵌入工作簿一并复制。缺失角色保持明确，不伪造内容。
-3. Agent 阅读真实源文、页面、图注和渲染结果后，只在必要时编辑 `/app/work/pages.json` 的标题、主张、要点、讲稿、逐页引文、版式、图片/图表位置等字段。
+2. 当存在含文字的起始稿时，草稿把旧稿标题、正文和讲稿迁入目标模板的真实版式与占位符（按段落保留要点结构、标题/主张去重、中文边界截短），记录 `from_source_slide` 与合并页及 `content_mode:keep/edit`，并定位旧稿数字/论述对应的 PDF 原文页；否则从真实 PDF 抽取草稿。真实图片按字节原样提取，原生图表连同图表 XML 与嵌入工作簿一并复制。每页草稿带 `needs_source_review:true`：自动草稿只是中间产物。
+3. Agent 必须阅读真实源文、页面和图注后策展 `/app/work/pages.json`：确立研究问题→方法→结果→限制→结论主线并覆盖主要页型，逐页核对标题、主张、要点、讲稿与引文后清除 `needs_source_review`，全稿策展完成才设 `draft:false`。未策展的草稿在代码层面无法进入 `complete`。
 4. `build_pages.py --replace` 从 `pages.json` 事务性重建：保留旧输出血缘到 `work/iterations/`，按目标模板真实布局/占位符修改 OOXML，必要时用已标记的中间修订显式清除模板示例页（母版/版式/主题保持不变），生成不可变版本、逐页 diff、证据与 gold，运行独立校验、fresh LibreOffice PDF/Poppler PNG 渲染、自动采样视觉记录，并最终绑定动态 `output_contract`。
-5. 若官方 `output_contract` 的某个字段没有可自动证明的值，可用 `work/contract_values.json` 或 `--contract-values` 写入经核实的显式值；无法给出的字段保持 `null`、`partial` 和明确缺失原因，不猜测、不伪造。
+5. 构建与独立验证通过后，Agent 必须**打开每一页渲染 PNG** 检查溢出、字形、图表比例、图数一致性与页脚，再用 `harbor_case.py review`（逐页 `--reviewed-file` + 检查说明）记录哈希绑定的复核，`finalize` 重算哈希并复核两道门（策展门 + 逐页视觉复核门）后才允许 `passed/complete`；只审部分页会降级为 `issues_found`。若官方 `output_contract` 的某个字段没有可自动证明的值，可用 `work/contract_values.json` 或 `--contract-values` 写入经核实的显式值；无法给出的字段保持 `null`、`partial` 和明确缺失原因，不猜测、不伪造。
 6. 全部核心产物都是真实可打开文件：可编辑 `presentation.pptx`、更新后的 `rendered/presentation.pdf` 与逐页 PNG、`verification.json`、`format-report.json`、`page-gold.json`、版本/历史、`visual-review.json` 与 `result.json`。
 
 完整命令与失败边界见 `SKILL.md`、`README.md`、`RUNTIME_SCHEMA.md` 和 `RUNTIME_NOTES.md`。
@@ -32,6 +32,10 @@
 适用于有可提取文本的研究 PDF、真实 OOXML 模板/起始稿，以及 Poppler/LibreOffice/字体发现可用的环境。扫描 OCR、旋转页裁片、group 内部编辑、SmartArt/表格数据改写、旧二进制 PPT、完整段落/list-style 继承求解与逐字形 PDF-to-shape 字体归因不在已验证范围。格式与技术检查不替代科学和视觉审查。
 
 ## 好效果
+
+v3（本轮）把"完成"从自报状态改为代码强制质量门，并用更高保真夹具真实暴露了六类缺陷后修复：中文任务语言/时长误解析、旧稿段落被合并导致要点粘连丢失、标题/主张重复与封面作者丢失、数字片段截断、真实模板零高度占位符硬拒绝、标题避让与同版式一致性冲突。门控测试（5 组断言）、图表与模板清理回归、以及一个 4 页中文高保真案例均通过；中文案例由 Agent 实际打开全部 4 页渲染图复核后才进入 `complete`，未策展/未复核阶段均正确停在 `partial`。详见 `TEST_RESULTS.md` 的 v3 节。
+
+此前 v2 的本地验证记录：
 
 原始低层基线在 2026-12-15 的本地全量套件中通过 **66/66（28 positive、38 negative）**，但该结果早于 v2 快速工作流、原生图表与模板示例页清理改动，不能冒充当前全量回归。v2 改动后本次实际执行的本地验证包括：
 

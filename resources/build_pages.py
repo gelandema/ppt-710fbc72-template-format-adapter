@@ -446,6 +446,26 @@ def build(pages_path, work, out, case_path=None, task_path=None, replace=False, 
         prepared, mapping, mapping_path = prepare_spec(plan_path, inspection, out, spec_path)
         revision = revise(spec_path, out)
         verification = verify_revision(spec_path, out / "presentation.pptx", out)
+        # Curation gate: auto-drafted pages stay incomplete until the Agent has
+        # actually curated narrative/evidence (draft=false, every needs_source_review cleared).
+        unresolved_pages = []
+        for index, page in enumerate(pages["pages"], 1):
+            if page.get("needs_source_review"):
+                unresolved_pages.append({"index": index, "id": page.get("id"), "title": page.get("title"),
+                                         "reason": page.get("source_review_note") or
+                                                   "Auto-drafted page: verify claim/bullets/numbers against the actual source, then clear needs_source_review."})
+        curation = {"schema": "curation-report/1", "case_id": str(case.get("case_id", case.get("id", ""))),
+                    "draft": bool(pages.get("draft", True)),
+                    "unresolved_pages": unresolved_pages,
+                    "all_pages_curated": (not pages.get("draft", True)) and not unresolved_pages,
+                    "content_modes": [{"index": index, "id": page.get("id"),
+                                       "content_mode": page.get("content_mode"),
+                                       "from_source_slide": page.get("from_source_slide"),
+                                       "merged_source_slides": page.get("merged_source_slides") or []}
+                                      for index, page in enumerate(pages["pages"], 1)],
+                    "pages_source": {"path": str(pages_path), "sha256": sha256(pages_path)},
+                    "note": "Technical verification never certifies narrative curation; complete requires draft=false and zero unresolved pages."}
+        write_json(out / "curation-report.json", curation)
         # Materialise reports and a factual automated render review; then bind contract.
         materialize_reports(case_path, task_path, out, make_visual=True)
         finalize(case_path, task_path, out, strict=False)
@@ -459,6 +479,8 @@ def build(pages_path, work, out, case_path=None, task_path=None, replace=False, 
                   "status": result.get("status"), "case_status": result.get("case_status"),
                   "verification_status": result.get("verification_status"),
                   "visual_review_status": result.get("visual_review_status"),
+                   "curation_status": result.get("curation_status"),
+                   "pipeline_status": result.get("pipeline_status"),
                   "contract_complete": result.get("contract_complete"),
                   "unresolved_contract_fields": result.get("unresolved_contract_fields"),
                   "official_sources": official_sources,

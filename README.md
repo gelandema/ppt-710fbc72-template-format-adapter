@@ -14,12 +14,17 @@ Harbor Skill resources for `ppt-710fbc72`. Production scripts use only the Pytho
 
 ```bash
 SK=/skills/weekly-skill
+# 1) Prepare: draft pages.json only (no auto build), early partial result.json.
 python "$SK/resources/prepare_case.py" --case /input/case.json --task /input/task.md --work /app/work --out /app/output
-# Inspect/curate /app/work/pages.json only where the real case needs it.
+# 2) Curate pages.json against actual sources; set draft=false and clear needs_source_review per checked page.
+# 3) Build + independent verification + fresh PDF/PNG (result stays partial until review).
 python "$SK/resources/build_pages.py" --pages /app/work/pages.json --work /app/work --out /app/output --case /input/case.json --task /input/task.md --replace
-python "$SK/resources/harbor_case.py" review --case /input/case.json --task /input/task.md --output-dir /app/output --note "pages checked; state scope"
+# 4) Open EVERY rendered PNG, then record the hash-bound review and finalize.
+python "$SK/resources/harbor_case.py" review --case /input/case.json --task /input/task.md --output-dir /app/output --note "pages checked; state scope" --reviewed-file slide-001.png  # one per rendered page
 python "$SK/resources/harbor_case.py" finalize --case /input/case.json --task /input/task.md --output-dir /app/output
 ```
+
+`result.json` reaches `passed/complete` only after Agent curation **and** an every-page hash-bound visual review; auto draft + auto render is always `partial` (see `SKILL.md` for the enforced completion definition).
 
 `prepare_case.py` inspects/archives real inputs, writes an early honest partial `result.json`, resolves official constraints and roles, drafts `pages.json` from the actual starting deck (or source PDF when no text deck exists), extracts real image/native-chart assets, builds/verifies/render-checks the deck and binds the dynamic output contract. `build_pages.py --replace` transactionally preserves the old output lineage under `work/iterations/`, rebuilds from curated `pages.json`, verifies and renders fresh PDF/PNGs, writes derived contract-support reports and finalizes `result.json`.
 

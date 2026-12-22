@@ -400,6 +400,8 @@ def _write_derived_reports(output_dir, case, task_text):
 
 def materialize_reports(case_path, task_path, output_dir, make_visual=True):
     output_dir = Path(output_dir)
+    case_path = Path(case_path)
+    task_path = Path(task_path)
     case = load_json(case_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     outline = _outline(output_dir, case)
@@ -493,6 +495,7 @@ def auto_review(case_path, task_path, output_dir, reviewer="deterministic_render
     record = {"schema": "visual-review/1", "case_id": str(load_json(case_path).get("case_id", load_json(case_path).get("id", ""))),
               "deck_sha256": sha256(deck), "pdf_sha256": sha256(pdf),
               "reviewed_utc": now(), "reviewer": reviewer, "manual_visual_inspection": False,
+              "all_pages_opened": False,
               "status": status,
               "checks": checks, "issues": issues,
               "reviewed_files": files,
@@ -678,8 +681,41 @@ def _build_context(output_dir, case, task_text, result):
            "change_log": _read_if(output_dir / "change-log.json", {}) or {},
            "evidence_map": _read_if(output_dir / "evidence-map.json", {}) or {},
            "has_deck": (output_dir / "presentation.pptx").is_file(),
-           "has_pdf": (output_dir / "rendered" / "presentation.pdf").is_file()}
+           "has_pdf": (output_dir / "rendered" / "presentation.pdf").is_file(),
+            "curation": _read_if(output_dir / "curation-report.json", None)}
     return ctx
+
+
+def _curation_gate(ctx):
+    """Auto-drafted pages workflows must prove Agent curation before `complete`.
+
+    The low-level hand-authored plan/spec workflow has no curation-report.json and is
+    agent-authored by definition, so the gate is not_requested there.
+    """
+    report = ctx.get("curation")
+    if not isinstance(report, dict):
+        return {"applicable": False, "ok": True, "status": "not_requested"}
+    unresolved = report.get("unresolved_pages") or []
+    draft = bool(report.get("draft", True))
+    ok = (not draft) and not unresolved
+    return {"applicable": True, "ok": ok,
+            "status": "curated" if ok else "awaiting_agent_curation",
+            "unresolved_pages": unresolved, "draft": draft}
+
+
+def _visual_gate(visual, deck_sha, pdf_sha):
+    """`complete` requires an actual Agent review of every rendered page.
+
+    Automated technical_pass alone is intentionally insufficient: it only proves
+    render existence/hash consistency, not that a reviewer opened the pages.
+    """
+    if not isinstance(visual, dict) or deck_sha is None:
+        return False
+    return (visual.get("status") == "agent_reviewed_pass"
+            and visual.get("manual_visual_inspection") is True
+            and visual.get("all_pages_opened") is True
+            and visual.get("deck_sha256") == deck_sha
+            and visual.get("pdf_sha256") == pdf_sha)
 
 
 def _evidence_list(ctx):
@@ -1006,8 +1042,9 @@ def finalize(case_path, task_path, output_dir, contract_values=None, strict=Fals
     deck_sha = sha256(output_dir / "presentation.pptx") if ctx["has_deck"] else None
     pdf_sha = sha256(output_dir / "rendered/presentation.pdf") if ctx["has_pdf"] else None
     verification_ok = verification.get("status") == "passed"
-    visual_ok = (visual.get("status") in {"technical_pass", "passed", "agent_reviewed_pass"} and
-                 visual.get("deck_sha256") == deck_sha and visual.get("pdf_sha256") == pdf_sha and deck_sha is not None)
+    visual_ok = _visual_gate(visual, deck_sha, pdf_sha)
+    curation = _curation_gate(ctx)
+    result["curation_status"] = curation.get("status")
     result["verification_status"] = verification.get("status", "missing")
     result["visual_review_status"] = visual.get("status", "missing")
     if not verification_ok:
@@ -1017,6 +1054,9 @@ def finalize(case_path, task_path, output_dir, contract_values=None, strict=Fals
         result["status"] = "partial"
         result["case_status"] = "incomplete"
     elif not visual_ok:
+        result["status"] = "partial"
+        result["case_status"] = "incomplete"
+    elif not curation["ok"]:
         result["status"] = "partial"
         result["case_status"] = "incomplete"
     elif unresolved:
@@ -1031,6 +1071,11 @@ def finalize(case_path, task_path, output_dir, contract_values=None, strict=Fals
     result["pipeline_status"] = result.get("pipeline_status") or ("complete technical revision/render pipeline" if result["status"] == "passed" else "partial technical pipeline")
     if result["status"] == "partial" and result.get("pipeline_status") == "initialized early partial result before slide workflow completion":
         result["pipeline_status"] = "partial technical pipeline"
+    if result["status"] == "partial" and verification_ok and ctx["has_deck"] and ctx["has_pdf"]:
+        if not curation["ok"]:
+            result["pipeline_status"] = "awaiting_agent_curation"
+        elif not visual_ok:
+            result["pipeline_status"] = "awaiting_agent_visual_review"
     # Preserve structured uncertainties; append unresolved contract fields and review issues.
     uncertainty = result.get("uncertainty")
     if not isinstance(uncertainty, list):
@@ -1071,7 +1116,17 @@ def finalize(case_path, task_path, output_dir, contract_values=None, strict=Fals
             missing.append(note)
     if not visual_ok and ctx["has_deck"]:
         note = {"category": "visual_review", "field": "visual-review.json",
-                "note": "Visual review is missing, failed or bound to a different deck/PDF hash."}
+                "note": ("Complete requires an Agent review with manual_visual_inspection=true, all_pages_opened=true "
+                         "and matching deck/PDF hashes. Automated technical_pass alone is not completion: open every "
+                         "rendered PNG, then run harbor_case.py review with --note and every --reviewed-file.")}
+        if note not in missing:
+            missing.append(note)
+    if not curation["ok"]:
+        note = {"category": "agent_curation", "field": "curation-report.json",
+                "note": ("pages.json is still an uncurated auto draft or has pages with needs_source_review=true. "
+                         "Curate narrative/evidence against the actual sources, set draft=false and clear every "
+                         "needs_source_review flag, then rebuild."),
+                "unresolved_pages": curation.get("unresolved_pages", [])}
         if note not in missing:
             missing.append(note)
     result["missing_information"] = missing
@@ -1083,9 +1138,8 @@ def finalize(case_path, task_path, output_dir, contract_values=None, strict=Fals
     result["unresolved_contract_fields"] = unresolved
     result["contract_complete"] = not unresolved
     verification_ok = verification.get("status") == "passed"
-    visual_ok = (visual.get("status") in {"technical_pass", "passed", "agent_reviewed_pass"} and
-                 visual.get("deck_sha256") == deck_sha and visual.get("pdf_sha256") == pdf_sha and deck_sha is not None)
-    if verification_ok and ctx["has_deck"] and ctx["has_pdf"] and visual_ok and not unresolved:
+    visual_ok = _visual_gate(visual, deck_sha, pdf_sha)
+    if verification_ok and ctx["has_deck"] and ctx["has_pdf"] and visual_ok and curation["ok"] and not unresolved:
         result["status"] = "passed"
         result["case_status"] = "complete"
     elif str(verification.get("status", "")).lower() == "failed":
@@ -1164,7 +1218,8 @@ def main():
             p.add_argument("--contract-values")
             p.add_argument("--strict", action="store_true")
         if name == "review":
-            p.add_argument("--auto", action="store_true", default=True)
+            p.add_argument("--auto", action="store_true", default=False,
+                           help="Regenerate the deterministic technical audit only (never marks Agent review).")
             p.add_argument("--note", default="")
             p.add_argument("--reviewer", default="agent")
             p.add_argument("--status", default="agent_reviewed_pass",
@@ -1185,11 +1240,37 @@ def main():
             record = auto_review(args.case, args.task, args.output_dir, reviewer=args.reviewer)
         else:
             output_dir = Path(args.output_dir)
+            deck = output_dir / "presentation.pptx"
+            pdf = output_dir / "rendered" / "presentation.pdf"
+            actual_pngs = sorted(p.relative_to(output_dir).as_posix()
+                                 for p in (output_dir / "rendered").glob("*.png")) if (output_dir / "rendered").is_dir() else []
+            reviewed = []
+            for item in args.reviewed_file:
+                candidate = Path(item)
+                rel = candidate.as_posix()
+                if not rel.startswith("rendered/"):
+                    rel = "rendered/" + candidate.name
+                full = output_dir / rel
+                reviewed.append({"path": rel, "sha256": sha256(full) if full.is_file() else None})
+            reviewed_paths = {item["path"] for item in reviewed}
+            all_pages = bool(actual_pngs) and reviewed_paths == set(actual_pngs)
+            issues = list(args.issue)
+            if not all_pages:
+                issues.append("Not every rendered PNG was reviewed: expected %d files, got %d matching paths."
+                              % (len(actual_pngs), len(reviewed_paths & set(actual_pngs))))
+            if not args.note.strip():
+                issues.append("Empty --note: record which pages were opened and what was checked.")
+            status = args.status
+            if status == "agent_reviewed_pass" and issues:
+                status = "issues_found"
             record = {"schema": "visual-review/1", "case_id": str(load_json(args.case).get("case_id", "")),
-                      "status": args.status, "reviewer": args.reviewer,
-                      "manual_visual_inspection": True, "reviewed_utc": now(),
-                      "note": args.note, "reviewed_files": args.reviewed_file, "issues": args.issue,
-                      "limitations": ["Reviewer-supplied record; signatures/hashes should be checked against actual files."]}
+                      "status": status, "reviewer": args.reviewer,
+                      "manual_visual_inspection": True, "all_pages_opened": all_pages,
+                      "deck_sha256": sha256(deck) if deck.is_file() else None,
+                      "pdf_sha256": sha256(pdf) if pdf.is_file() else None,
+                      "reviewed_utc": now(), "expected_pages": actual_pngs,
+                      "note": args.note, "reviewed_files": reviewed, "issues": issues,
+                      "limitations": ["Reviewer-supplied record; deck/PDF hashes are recomputed at review time and re-checked at finalize."]}
             (output_dir / "visual-review.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         print(json.dumps({"visual_review_status": record.get("status"), "issues": len(record.get("issues", [])),
                           "review": str(Path(args.output_dir) / "visual-review.json")}, ensure_ascii=False))

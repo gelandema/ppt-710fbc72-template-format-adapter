@@ -388,6 +388,14 @@ def audit_editable_layout(current_sem, revision, issues):
     for slide in current_sem["slides"]:
         for shape in slide["shapes"]:
             x, y, w, h = shape["bbox_emu"]
+            ptype = str(shape.get("placeholder", {}).get("type", "")).upper()
+            is_fixed_chrome = any(token in ptype for token in ("DATE", "FOOTER", "SLIDE_NUMBER"))
+            has_visible_text = any(run["text"].strip() for paragraph in shape.get("paragraphs", []) for run in paragraph["runs"])
+            if min(w, h) <= 0 and is_fixed_chrome and not has_visible_text:
+                # Template-native disabled date/footer/slide-number placeholders can carry
+                # zero-size inherited boxes. They are not edited content; skipping them is
+                # not a waiver for title/body/picture geometry checks below.
+                continue
             check(issues, min(w, h) > 0 and x >= 0 and y >= 0 and x + w <= current_sem["slide_width"] and y + h <= current_sem["slide_height"], "shape_bounds", "Shape outside/zero on slide %s: %s" % (slide["slide_index"], shape["name"]))
             for paragraph in shape.get("paragraphs", []):
                 for run in paragraph["runs"]:
