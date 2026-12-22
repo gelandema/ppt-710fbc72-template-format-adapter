@@ -384,14 +384,14 @@ def run(out):
     cli("import-guard", SKILL / "tests" / "import_guard.py", "--resources", RES, "--json", guard_json)
     guard = load(guard_json)
     names = {entry["file"] for entry in guard["files"]}
-    assert {"archive_sources.py", "prepare_spec.py", "evidence_search.py", "format_audit.py"} <= names
-    assert guard["file_count"] == 13 and guard["status"] == "passed" and not guard["violations"]
+    assert {"archive_sources.py", "prepare_spec.py", "evidence_search.py", "format_audit.py", "source_import.py"} <= names
+    assert guard["file_count"] == 18 and guard["status"] == "passed" and not guard["violations"]
     poison_entries = [json.loads(line) for line in (agent / "runtime-import-block.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     for script_name in ("archive_sources.py", "prepare_spec.py", "evidence_search.py"):
         invocations = [entry for entry in poison_entries if Path(entry["argv"][0]).name == script_name]
         assert invocations, script_name + " did not execute under import poison"
     assert all(set(("pptx", "pymupdf", "PIL", "numpy")) <= set(entry["blocked"]) for entry in poison_entries)
-    record("AST guard covers 13 stdlib/local resources + poison covers every new CLI", "positive",
+    record("AST guard covers 18 stdlib/local resources + poison covers every new CLI", "positive",
            guarded_files=guard["file_count"], poisoned_processes=len(poison_entries))
 
     report = {"status": "passed", "test_count": len(results),

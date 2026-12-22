@@ -20,6 +20,7 @@ Scope: the main old-deck + separate-target-template path now imports the actual 
 4. `work/v8-direct-gated`: all five curation/visual-review gate groups passed after the engine change.
 5. `work/v8-keep-negative-out`: deliberately altered keep bullet was rejected with `content_mode=keep but final title/bullet differs from the imported source slide`; no deck was accepted as preserved.
 6. Module `py_compile` passes. The direct CJK case and chart case distinguish real Agent page inspection from driver-simulated gate completion; the latter tests the gate mechanism, not scientific review.
+7. `work/v8-full-suite7`: the complete current suite passed **66/66 (28 positive, 38 negative)** with all six subprocesses returning zero (original, helper, format, adaptation, geometry and independent python-pptx crosscheck). Tests were updated to simulate the mandatory every-page review explicitly and to cover all 18 production resources; the adapter-only format-contract fixture remains partial because it has no real rendered pages. A real alias bug found by this run was fixed: `format_report_path` and `format_audit_path` now both resolve to `format-report.json` instead of null/`verification.json`.
 
 Limits: table/group/diagram preservation follows generic XML/relationship copying but has not received the same dedicated visual fixture coverage as native charts and pictures. Animations, SmartArt behavior and third-party embedded-object semantics still require native Office inspection. No official score is inferred from these local results.
 

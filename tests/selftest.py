@@ -597,6 +597,15 @@ def run(out):
     assert response["returncode"] != 0
     results.append({"name": "dynamic contract case_id mismatch rejected", "kind": "negative", "passed": True})
 
+    # The completion contract now requires an explicit every-page review. This is
+    # a synthetic gate-mechanics hook, not a claim of scientific visual inspection.
+    review_args = [RES / "harbor_case.py", "review", "--case", root / "case.json", "--task", root / "task.md",
+                   "--output-dir", main, "--note", "Synthetic gate-mechanics review hook; not scientific visual certification."]
+    for rendered_page in sorted((main / "rendered").glob("slide-*.png")):
+        review_args.extend(["--reviewed-file", rendered_page.name])
+    response = command(*review_args, cwd=root)
+    if response["returncode"] != 0:
+        raise AssertionError("official every-page review fixture failed: " + str(response))
     response = command(RES / "harbor_case.py", "finalize", "--case", root / "case.json", "--task", root / "task.md", "--output-dir", main, cwd=root)
     if response["returncode"] != 0:
         raise AssertionError("official dynamic finalization failed: " + str(response))

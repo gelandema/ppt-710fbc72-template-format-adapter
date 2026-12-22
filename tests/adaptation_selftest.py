@@ -366,7 +366,7 @@ def run(out):
     guard_json = agent / "import-guard.json"
     cli("adaptation-import-guard", SKILL / "tests" / "import_guard.py", "--resources", RES, "--json", guard_json)
     guard = load(guard_json)
-    assert guard["file_count"] == 13 and guard["status"] == "passed" and not guard["violations"]
+    assert guard["file_count"] == 18 and guard["status"] == "passed" and not guard["violations"]
     poison = [json.loads(line) for line in (agent / "runtime-import-block.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     for script_name in ("inspect_materials.py", "prepare_spec.py", "revise_deck.py", "verify_revision.py", "format_audit.py", "archive_sources.py"):
         invocations = [entry for entry in poison if Path(entry["argv"][0]).name == script_name]

@@ -883,6 +883,9 @@ def contract_value(name, schema, ctx):
         if kind == "array":
             return _evidence_list(ctx) if ctx["evidence_map"] else None
         return path
+    if norm in {"format_report", "format_audit", "format_report_path", "format_audit_path",
+                "format_audit_report", "format_report_json", "format_audit_json"}:
+        return object_or_path("format-report.json")
     if any(token in norm for token in ("verification", "verification_checks", "check", "checks", "audit")):
         if norm in {"verification", "verification_report", "verification_path", "verification_json"}:
             return object_or_path("verification.json")

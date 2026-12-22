@@ -326,11 +326,14 @@ def run(out):
                         ["format_report", "format_audit", "format_audit_path", "format_report_path"]})
     response = command(RES / "harbor_case.py", "finalize", "--case", dynamic_case,
                        "--task", root / "task.md", "--output-dir", dynamic, cwd=root)
-    assert response["returncode"] == 0, response
+    # This adapter-only fixture has no real rendered pages: aliases must resolve,
+    # while the independent every-page review gate legitimately keeps it partial.
+    assert response["returncode"] == 1, response
     dynamic_result = load(dynamic / "result.json")
     for field in ("format_report", "format_audit", "format_audit_path", "format_report_path"):
         assert dynamic_result[field] == "format-report.json"
-    record("dynamic Harbor output_contract resolves format_report/format_audit/path aliases")
+    assert dynamic_result["contract_complete"] and dynamic_result["status"] == "partial"
+    record("dynamic Harbor output_contract resolves format aliases without bypassing the visual-review gate")
 
     # 11. AST covers the new production file and every standalone formal audit ran
     # with imports poisoned.  No pip/optional package becomes a runtime dependency.
@@ -338,13 +341,13 @@ def run(out):
     response = command(SKILL / "tests" / "import_guard.py", "--resources", RES, "--json", guard_json, cwd=root)
     assert response["returncode"] == 0
     guard = load(guard_json)
-    assert guard["file_count"] == 13 and guard["status"] == "passed" and not guard["violations"]
+    assert guard["file_count"] == 18 and guard["status"] == "passed" and not guard["violations"]
     assert "format_audit.py" in {item["file"] for item in guard["files"]}
     poison = [json.loads(line) for line in (agent / "runtime-import-block.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
     format_invocations = [entry for entry in poison if Path(entry["argv"][0]).name == "format_audit.py"]
     assert len(format_invocations) >= 5
     assert all(set(("pptx", "pymupdf", "PIL", "numpy")) <= set(entry["blocked"]) for entry in format_invocations)
-    record("AST covers all 13 stdlib resources and every new formal format CLI uses import poison",
+    record("AST covers all 18 stdlib resources and every new formal format CLI uses import poison",
            guard_report=str(guard_json), poisoned_format_invocations=len(format_invocations))
 
     # 12. Foreign python-pptx opens the real explicit-font output read-only; its
