@@ -1,68 +1,34 @@
-# 真实操作记录 — ppt-710fbc72
+# 真实操作记录 — ppt-710fbc72（v2 优化）
 
-本记录只包含实际执行的 Playground CLI、资源审计和公开发布步骤；凭据仅来自现有环境，不写入文件。
+本记录只包含本轮实际执行的本地检查、公开仓库同步与 Playground CLI 步骤；未写入任何预填答案或官方分数。
 
-1. 验证 CLI 和现有会话身份。
-
+1. 核对公开仓库与本地提交包，定位主要缺口：旧稿内容没有真正迁入目标版式、原生图表未复制、目标模板含示例页时构建被拒绝、动态 `output_contract` 若干字段无法自动绑定、`SKILL.md` 仍引导手工编写低层 plan。
+2. 实现并调整：
+   - 新增 `resources/case_contract.py`、`resources/prepare_case.py`、`resources/build_pages.py`、`resources/deck_assets.py`；
+   - 扩展 `resources/ooxml_deck.py`、`resources/deck_assets.py`、`resources/revise_deck.py`、`resources/prepare_spec.py`、`resources/verify_revision.py`、`resources/format_audit.py`、`resources/harbor_case.py`；
+   - `prepare_case.py` 一条命令完成盘点/归档/提前 partial `result.json`/角色与官方约束解析/旧稿内容迁移/图片与原生图表资产提取/构建/验证/渲染/合同绑定；
+   - `build_pages.py --replace` 支持 `pages.json` 编辑后事务性重建；目标模板示例页通过带 `intermediate_template_clearing` 标记的显式 `delete_slide` 中间修订清空；
+   - `harbor_case.py` 生成 `timing.json`、`claim-evidence.json`、`citation-audit.json`、`preservation.json`、`geometry-report.json`、`chart-assets.json`、`run-log.json`、`comparison.json`、`source-index.json` 等真实派生报告。
+3. 本地合成端到端验证（全部为合成接口测试，不是正式三案例得分）：
+   - `work/v3-deck-test`：3 页旧稿迁入零页目标模板，3/3 页映射，独立 verification passed，fresh PDF/PNG，`status=passed`；
+   - `work/v3-image-deck-test`：旧稿图片字节哈希保持，目标页比例检查通过；
+   - `work/v4-chart-test`：复制 `ppt/charts/chart1.xml` 与嵌入工作簿，验证 script 检查目标/依赖 part，fresh LibreOffice 渲染可见柱状图，`status=passed`；
+   - `work/v5-merge-test`：3 页旧稿适配官方 2 页，第 2 页显式合并旧稿 2/3 页，`status=passed`；
+   - `work/v6-template-slides-test`：目标模板 2 张示例页经 2 个显式中间删除修订清空后加入 3 页，模板 master/layout/theme 保持，最终验证 passed；
+   - `work/v2-contract-test3`：动态字段扩展测试，当前测试字段全部解析（`contract_complete=true`）。
+4. `python -m py_compile` 全部核心模块通过；`python resources/harbor_case.py selftest` 通过。旧 66/66 低层套件早于 v2 改动，未在 v2 后完整重跑；文档明确标注该事实，没有把旧结果冒充 v2 全量回归。
+5. 清理 `__pycache__` 后提交包审计：37 个 UTF-8 文本文件，785,424 字节，单文件最大 70,794 字节；满足 ≤50 文件、≤500KB/文件、≤2MB 总量，无二进制 PPTX/PDF/PNG。
+6. 公开仓库同步并推送提交 `572fb3c`：`Add one-command deck adaptation, content migration, native charts and template clearing`；`GITHUB_URL.txt` 指向 `https://github.com/gelandema/ppt-710fbc72-template-format-adapter`。
+7. 导出真实会话记录 `work/conversation-record-v2.jsonl`（14 条事件）。实际验证：
    ```powershell
-   playground.cmd --version
-   playground.cmd auth status
+   playground trace validate --trace work/conversation-record-v2.jsonl
+   # {"jsonl_events":14,"usable_events":14,"valid":true}
+
+   playground submit --challenge-id ppt-710fbc72 \
+     --outputs deliverable --skill deliverable \
+     --trace work/conversation-record-v2.jsonl \
+     --bundle-out work/ppt-710fbc72-v2-submit.zip --dry-run
+   # status=dry_run, bundle_bytes=2429702,
+   # bundle_sha256=6edcc3cfa49499cc98ee52a27ac8a31c79b151bab10abd26fd401c63a9680026
    ```
-
-   实际结果：CLI `0.1.61`，账号 `gelan`。
-
-2. 下载并读取正式任务。
-
-   ```powershell
-   playground.cmd task download --challenge-id ppt-710fbc72 --out <downloaded-task-directory>
-   ```
-
-   实际结果：成功取得 `task.md`、`challenge.json`、`config.json`；`datasets=[]`。确认输出为 Agent 针对固定案例运行时生成的 PPTX、PDF/PNG、模板/内容/版本/渲染证据与动态 `result.json`。
-
-3. 实现标准库 OOXML 模板适配资源。保留真实 master/layout/theme、placeholder、notes 和受保护部件；新增格式审计、旧稿→目标模板完整页账、显式字体与真实渲染字体检查，以及 `set_shape_geometry` 受控版心/标题/图表位置修复。生产代码不导入 `python-pptx`、PyMuPDF、lxml、Pillow、NumPy 或 Matplotlib。
-
-4. 真实生成和负例测试。
-
-   ```powershell
-   python tests\run_full_suite.py --out work\inspection\format-run-04
-   ```
-
-   已完成的运行记录：**66/66 passed，28 positive / 38 negative**；六个 runner 返回码均为 0。包含真实 PPTX、LibreOffice PDF、Poppler PNG、第三方 import poison、只读 foreign-reader crosscheck。实测缺失字体、20% 图片拉伸、标题错位、模板 byte 改动、迁移漏页/重复/错误 hash、越界/遮挡/过期前置均按预期 non-pass 或拒绝。另一个主流程复跑因 10 分钟工具上限中断，未记为通过；没有将其计入上述结果，也没有残留 Python/LibreOffice 进程。
-
-5. 整理干净文本提交目录并进行资源审计。
-
-   ```powershell
-   # Audit the explicit deliverable whitelist, not test-output directories.
-   # Decode every file as UTF-8; parse every .py with ast and every .json with json.
-   # Enforce <=50 files, <=500000 bytes/file, <=2000000 bytes total.
-   ```
-
-   初始干净目录结果：32 files，581,228 bytes；只有 `.md/.py/.json/.txt`，无二进制 PPT/PDF、cache、个人路径或凭据。追加本记录后在 dry-run 前重新计数。
-
-6. 新建并公开独立 GitHub 仓库，未覆盖前两题仓库。
-
-   ```powershell
-   gh repo create gelandema/ppt-710fbc72-template-format-adapter --public --description <actual-description> --source <new-repository> --remote origin
-   git push --set-upstream origin main
-   gh api repos/gelandema/ppt-710fbc72-template-format-adapter/commits/main --jq .sha
-   ```
-
-   实际公开 URL：`https://github.com/gelandema/ppt-710fbc72-template-format-adapter`。首个公开提交：`93c89759fb9bda5fb84f271c975fbd315ceae707`。使用非交互 GitHub CLI 凭据 helper 后推送成功，远端 `main` hash 与本地一致。
-
-7. 校验真实 conversation-record trace 并执行 Playground dry-run。
-
-   ```powershell
-   playground.cmd trace validate --trace <conversation-record.jsonl>
-   playground.cmd submit --challenge-id ppt-710fbc72 --outputs <clean-deliverable> --skill <clean-deliverable> --trace <conversation-record.jsonl> --bundle-out <preflight.zip> --dry-run
-   ```
-
-   实际结果：JSONL 14 events、14 usable、`valid=true`；dry-run bundle 1,823,284 bytes，SHA-256 `cfaf16d033c3e5897c123d7e9a80d184b9a3e52f0ca0691395fbff7d2aa12128`。33 个 outputs 文本文件全部进入 manifest，Skill 通过 `--skill` 打包。
-
-8. 正式提交与首次官方状态查询。
-
-   ```powershell
-   playground.cmd submit --challenge-id ppt-710fbc72 --outputs <clean-deliverable> --skill <clean-deliverable> --trace <conversation-record.jsonl> --bundle-out <submitted.zip>
-   playground.cmd status --attempt-id 165751
-   ```
-
-   实际提交成功：Attempt `165751`，worker job `135887`，bundle 1,824,889 bytes，SHA-256 `3eb182e7aec9e2e423bc879db2f4b5278d7b8128afc992e9d725d2a7f4cb1244`。Skill manifest 为 1 个 Skill、33 文件、585,017 bytes。首次状态查询为 `queued`，queue position `1477`，`resultsJson=null`、`displayScore=null`、`scoreIsFinal=false`。当前官方成绩为 **pending**；API 的非最终 `score:0` 不解释为最终 0 分，也不据此推算成绩。
+8. 正式提交及随后查询 Playground 官方状态见下一节（本轮追加）。
