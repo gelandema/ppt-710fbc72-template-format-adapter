@@ -49,3 +49,13 @@
    # resultsJson=null. API nonfinal numeric score=0 is not a final score.
    ```
    截至本记录更新时新尝试仍在 evaluating，未获得最终官方分数；未推算或预填分数。
+
+## v3（2026-12-22 后续）
+
+- 官方结果确认：attempt 176046 最终 **65.333 partial**（scoreIsFinal=true），低于旧尝试 67.333；API 仅给聚合分，无逐项明细。
+- 官方 `interface-example` 资源获取尝试全部失败并如实记录：网页卡片不可点击、用户账号 `data list` 为空、`arm get ARMI:2611.000103v3` 包内只有题面。用户本机 `bohr auth login --device` 成功（npm `.ps1` 被策略拦截，改用 `bohr.cmd`），但受管会话仍只接受平台注入凭证。
+- 改以 79 分公开参考实现的 `prepare → curate → build → every-page review` 蓝本重构完成定义：`complete` 现在代码强制要求独立验证通过、策展完成（`draft=false` 且零 `needs_source_review`）、逐页人工视觉复核（`manual_visual_inspection`+`all_pages_opened`+哈希匹配）及合同字段全解析；自动草稿+自动渲染永远 `partial`。
+- 高保真中文夹具（4 页旧稿 + 11 版式真实模板 + 中文 PDF 带图）暴露并修复六类真实缺陷：中文语言/时长解析、段落合并丢要点、标题/主张重复与封面作者丢失、数字片段截断、零高度占位符硬拒绝、标题避让与同版式一致性冲突；另修复 `materialize_reports` 的 str/Path 崩溃（曾导致 finalize 留下陈旧结果）。
+- 实际验证：`work/v7-gated-test3` 5 组门控断言全过；`work/v7-chart-regression2`、`work/v7-template-regression2` 在新门控下完成；`work/v8-cjk-paper` 由 Agent 实际打开全部 4 页 PNG 复核（封面作者、方法 3 要点、结果 2 要点+源图、结论 2 要点，中文字形与数字与 PDF 第 1 页一致）后 finalize 为 `passed/complete`。
+- 提交包：37 个文本文件，807,537 字节，单文件最大 75,089 字节。公开仓库提交 `9f2bb03` 已推送。
+- 官方 interface-example 不可得是高保真夹具的替代依据，不代表已覆盖正式三案例；未预填分数。
